@@ -9,6 +9,7 @@
 # (`vk_mem_alloc.h`) must be visible. The VMA implementation unit nvn_vk_vma.cpp (NVNVK_VMA_SOURCE) is compiled only when the embedding
 # program does not contain the implementation itself (it must exist exactly once per process).
 set(NVNVK_SOURCES
+    ${NVNVK_SRC_DIR}/nvnvk.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
     ${NVNVK_SRC_DIR}/window_surface.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
@@ -26,6 +27,7 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_runtime.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_sync.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_telemetry.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
@@ -35,9 +37,11 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_commands.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_device.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_memory.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_program.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_state.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_stubs.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_texture.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_window.cpp
     ${NVNVK_SRC_DIR}/program/program_abi.cpp
