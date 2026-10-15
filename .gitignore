@@ -1,0 +1,8 @@
+# build trees, caches and editor leftovers
+/build*/
+/out/
+__pycache__/
+*.pyc
+.cache/
+compile_commands.json
+*.swp

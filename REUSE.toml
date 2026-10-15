@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# REUSE (https://reuse.software) annotations for the files that cannot carry an SPDX header themselves (binary data, plain text lists,
+# licence texts, generated checksums). Every other file has its own SPDX-FileCopyrightText / SPDX-License-Identifier lines; upstream
+# files of the vendored shader recompiler keep the headers they came with.
+version = 1
+SPDX-PackageName = "nvnvk"
+SPDX-PackageDownloadLocation = "NOASSERTION"
+
+[[annotations]]
+path = [
+    "LICENSE",
+    ".gitignore",
+    "tools/data/nvn_main.txt",
+    "tests/data/*.bin",
+    "third_party/eden-shader-recompiler/MANIFEST.sha256",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Copyright 2026 nvnvk contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
