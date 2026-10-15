@@ -26,8 +26,10 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_runtime.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_telemetry.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_watchdog.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_window.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_xfb.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
