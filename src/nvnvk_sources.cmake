@@ -21,12 +21,14 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_frame_dump.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_pace_test.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_problems.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_runtime.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_window.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_xfb.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
@@ -35,6 +37,7 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_program.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_state.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_texture.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_window.cpp
     ${NVNVK_SRC_DIR}/program/program_abi.cpp
     ${NVNVK_SRC_DIR}/program/nvn_environment.cpp
     ${NVNVK_SRC_DIR}/program/shader_translator_adapter.cpp
