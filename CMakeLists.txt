@@ -57,3 +57,15 @@ set(NVNVK_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 find_package(Threads REQUIRED)
 
+# ---- nvnvk_diag: std-only diagnostics (critical-path trace, hitch detector); compiled in, disabled at run time -----------------
+add_library(nvnvk_diag STATIC src/diag/crit_trace.cpp src/diag/hitch_log.cpp)
+add_library(nvnvk::diag ALIAS nvnvk_diag)
+target_include_directories(nvnvk_diag PUBLIC ${NVNVK_INCLUDE_DIR})
+target_compile_features(nvnvk_diag PUBLIC cxx_std_20)
+target_link_libraries(nvnvk_diag PRIVATE Threads::Threads)
+
+option(NVNVK_DIAG_ONLY "Only define the std-only nvnvk_diag target (hosts that need the diagnostics without Vulkan)" OFF)
+if (NVNVK_DIAG_ONLY)
+    return()
+endif()
+
