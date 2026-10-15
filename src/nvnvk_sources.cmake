@@ -27,6 +27,7 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_xfb.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_commands.cpp
