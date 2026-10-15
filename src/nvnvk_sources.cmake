@@ -10,12 +10,17 @@
 # program does not contain the implementation itself (it must exist exactly once per process).
 set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
+    ${NVNVK_SRC_DIR}/window_surface.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_timeline.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_canary.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
 )
-set(NVNVK_VMA_SOURCE )
+set(NVNVK_VMA_SOURCE ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp)
 
 # Texture content module (block-linear de-swizzle, formats, ASTC, TIC/TSC, write tracking, NvnTextureBacking glue).
 list(APPEND NVNVK_SOURCES ${NVNVK_TEXTURE_SOURCES} )
