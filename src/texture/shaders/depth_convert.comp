@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Depth/stencil emulation conversions between the Tegra packed Z24S8 word and the separate depth / stencil data Vulkan
+// copies use (X8_D24 words or D32_SFLOAT, plus one stencil byte per texel). One invocation converts one texel; the
+// source and destination are tightly packed arrays reached by device address. See depth_convert.h for the contract.
+//
+// The float conversions are done in integers so that they are bit-exact whatever the fp division quality of the
+// device is: d24 -> float32 is RN(d24 / 16777215) (round to nearest even of the exact quotient) and
+// float32 -> d24 is RNE(f * 16777215) clamped to [0, 2^24-1] (negative / NaN -> 0).
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#extension GL_EXT_shader_8bit_storage : require
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer WordBuf { uint d[]; };
+layout(buffer_reference, std430, buffer_reference_align = 1) buffer ByteBuf { uint8_t d[]; };
+
+layout(push_constant) uniform PC {
+    uint64_t src;
+    uint64_t src_stencil;
+    uint64_t dst_depth;
+    uint64_t dst_stencil;
+    uint64_t count;
+    uint mode;
+    uint layout_s8_hi; // 0: word = Z24 << 8 | S8 (Tegra 0x14, NVN DEPTH24_STENCIL8), 1: word = S8 << 24 | Z24 (0x16)
+} pc;
+
+const uint MODE_SPLIT_TO_DEPTH24 = 0u;
+const uint MODE_SPLIT_TO_D32F = 1u;
+const uint MODE_DEPTH24_TO_D32F = 2u;
+const uint MODE_PACK_FROM_DEPTH24 = 3u;
+const uint MODE_PACK_FROM_D32F = 4u;
+const uint MODE_D32F_TO_DEPTH24 = 5u;
+
+// RN-even(d / 16777215) as float32 bits, exact (no float division involved).
+uint D24ToF32Bits(uint d) {
+    if (d == 0u) {
+        return 0u;
+    }
+    const uint64_t D = 16777215ul;
+    const int msb = findMSB(d);
+    const int s = 23 - msb;
+    const uint64_t n = uint64_t(d) << s;     // [2^23, 2^24): n / D in [0.5, 1]
+    const uint64_t num = n << 40;            // < 2^64
+    uint64_t q = num / D;                    // [2^39, 2^40]
+    const uint64_t r = num - q * D;          // exact remainder (sticky)
+    const int len = q >= (1ul << 40) ? 41 : 40;
+    const int shift = len - 24;
+    uint64_t mant = q >> shift;
+    const uint64_t rem = q & ((1ul << shift) - 1ul);
+    const uint64_t half_ulp = 1ul << (shift - 1);
+    if (rem > half_ulp || (rem == half_ulp && (r != 0ul || (mant & 1ul) != 0ul))) {
+        mant += 1ul;
+    }
+    int e = len - 41 - s;                    // unbiased exponent of 1.m
+    if (mant == (1ul << 24)) {
+        mant >>= 1;
+        e += 1;
+    }
+    return (uint(e + 127) << 23) | (uint(mant) & 0x7FFFFFu);
+}
+
+// RNE(f * 16777215) clamped to [0, 2^24 - 1]; negative, -0, denormals and NaN give 0.
+uint F32BitsToD24(uint bits) {
+    if ((bits >> 31) != 0u) {
+        return 0u;
+    }
+    const uint e = (bits >> 23) & 0xFFu;
+    const uint m = bits & 0x7FFFFFu;
+    if (e == 0u || (e == 255u && m != 0u)) {
+        return 0u;
+    }
+    if (e >= 127u) {
+        return 0xFFFFFFu;                    // f >= 1 (and +inf)
+    }
+    const uint64_t x = uint64_t(m | 0x800000u) * 16777215ul; // < 2^48, f * D = x * 2^-(150 - e)
+    const uint sh = 150u - e;                // [24, 149]
+    if (sh >= 49u) {
+        return 0u;                           // < 0.25
+    }
+    uint64_t q = x >> sh;
+    const uint64_t rem = x & ((1ul << sh) - 1ul);
+    const uint64_t half_ulp = 1ul << (sh - 1u);
+    if (rem > half_ulp || (rem == half_ulp && (q & 1ul) != 0ul)) {
+        q += 1ul;
+    }
+    return uint(q);
+}
+
+void main() {
+    const uint64_t i = (uint64_t(gl_WorkGroupID.y) * 32768ul + uint64_t(gl_WorkGroupID.x)) * 256ul +
+                       uint64_t(gl_LocalInvocationID.x);
+    if (i >= pc.count) {
+        return;
+    }
+    uint z = 0u;
+    uint s = 0u;
+    if (pc.mode == MODE_SPLIT_TO_DEPTH24 || pc.mode == MODE_SPLIT_TO_D32F) {
+        const uint w = WordBuf(pc.src + i * 4ul).d[0];
+        z = pc.layout_s8_hi != 0u ? (w & 0xFFFFFFu) : (w >> 8);
+        s = pc.layout_s8_hi != 0u ? (w >> 24) : (w & 0xFFu);
+        const uint out_z = pc.mode == MODE_SPLIT_TO_D32F ? D24ToF32Bits(z) : z;
+        WordBuf(pc.dst_depth + i * 4ul).d[0] = out_z;
+        if (pc.dst_stencil != 0ul) {
+            ByteBuf(pc.dst_stencil + i).d[0] = uint8_t(s);
+        }
+    } else if (pc.mode == MODE_DEPTH24_TO_D32F) {
+        WordBuf(pc.dst_depth + i * 4ul).d[0] = D24ToF32Bits(WordBuf(pc.src + i * 4ul).d[0] & 0xFFFFFFu);
+    } else if (pc.mode == MODE_D32F_TO_DEPTH24) {
+        WordBuf(pc.dst_depth + i * 4ul).d[0] = F32BitsToD24(WordBuf(pc.src + i * 4ul).d[0]);
+    } else {
+        const uint w = WordBuf(pc.src + i * 4ul).d[0];
+        z = pc.mode == MODE_PACK_FROM_D32F ? F32BitsToD24(w) : (w & 0xFFFFFFu);
+        s = pc.src_stencil != 0ul ? uint(ByteBuf(pc.src_stencil + i).d[0]) : 0u;
+        WordBuf(pc.dst_depth + i * 4ul).d[0] = pc.layout_s8_hi != 0u ? ((s << 24) | z) : ((z << 8) | s);
+    }
+}

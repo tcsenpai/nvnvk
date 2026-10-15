@@ -20,10 +20,12 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
+    ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_memory.cpp
 )
 set(NVNVK_VMA_SOURCE ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp)
 
 # Texture content module (block-linear de-swizzle, formats, ASTC, TIC/TSC, write tracking, NvnTextureBacking glue).
+include(${NVNVK_SRC_DIR}/texture/texture_sources.cmake)
 list(APPEND NVNVK_SOURCES ${NVNVK_TEXTURE_SOURCES} )

@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// block-linear -> 2D(-array) storage image, written directly as unsigned integer texels (R8UI/R16UI/R32UI/RG32UI/
+// RGBA32UI view of the block size; compressed formats through a block-texel view). Binding 0 = uimage2DArray.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "bl_common.glsl"
+
+layout(binding = 0) uniform writeonly uimage2DArray dst;
+
+void main() {
+    Sector sec = decode();
+    if (!sec.valid) return;
+    uvec4 v = SectorBuf(pc.swizzled).d[sec.index];
+    uint bpb = 1u << pc.bpb_log2;
+    uint x0 = sec.xb >> pc.bpb_log2;
+    uint n = 16u >> pc.bpb_log2;
+    // Elements past the row end (padding of the last GOB) are skipped.
+    uint avail = (pc.width_bytes - sec.xb) >> pc.bpb_log2;
+    n = min(n, avail);
+    if (bpb == 16u) {
+        imageStore(dst, ivec3(int(x0), int(sec.y), 0), v);
+    } else if (bpb == 8u) {
+        imageStore(dst, ivec3(int(x0), int(sec.y), 0), uvec4(v.xy, 0u, 0u));
+        if (n > 1u) imageStore(dst, ivec3(int(x0) + 1, int(sec.y), 0), uvec4(v.zw, 0u, 0u));
+    } else if (bpb == 4u) {
+        for (uint i = 0u; i < n; ++i) imageStore(dst, ivec3(int(x0 + i), int(sec.y), 0), uvec4(v[i], 0u, 0u, 0u));
+    } else if (bpb == 2u) {
+        for (uint i = 0u; i < n; ++i) {
+            uint w = v[i >> 1u] >> ((i & 1u) * 16u);
+            imageStore(dst, ivec3(int(x0 + i), int(sec.y), 0), uvec4(w & 0xffffu, 0u, 0u, 0u));
+        }
+    } else {
+        for (uint i = 0u; i < n; ++i) {
+            uint w = v[i >> 2u] >> ((i & 3u) * 8u);
+            imageStore(dst, ivec3(int(x0 + i), int(sec.y), 0), uvec4(w & 0xffu, 0u, 0u, 0u));
+        }
+    }
+}

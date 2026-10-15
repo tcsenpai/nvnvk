@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// block-linear -> linear buffer (one 16-byte sector per invocation)
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "bl_common.glsl"
+
+void main() {
+    Sector sec = decode();
+    if (!sec.valid) return;
+    uvec4 v = SectorBuf(pc.swizzled).d[sec.index];
+    uint64_t off = uint64_t(sec.z) * pc.slice_pitch + uint64_t(sec.y) * pc.row_pitch + sec.xb;
+    SectorBuf(pc.linear + off).d[0] = v;
+}

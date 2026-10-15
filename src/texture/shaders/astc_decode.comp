@@ -1,0 +1,7 @@
+// SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ASTC LDR decode, linear block buffer -> RGBA8 storage image (binding 0, image2DArray, layout GENERAL).
+// See astc_decode_core.glsl (ported from yuzu/Eden, GPL-2.0-or-later).
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "astc_decode_core.glsl"
