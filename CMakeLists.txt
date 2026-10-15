@@ -142,3 +142,11 @@ target_include_directories(nvnvk_recompiler_canary PRIVATE ${NVNVK_SRC_DIR} ${NV
 target_link_libraries(nvnvk_recompiler_canary PRIVATE Vulkan::Headers GPUOpen::VulkanMemoryAllocator fmt::fmt ${NVNVK_RECOMPILER_TARGET})
 target_compile_features(nvnvk_recompiler_canary PRIVATE cxx_std_20)
 
+if (NVNVK_BUILD_TESTS)
+    if (NVNVK_FETCH_DEPS)
+        nvnvk_fetch_catch2()
+    else()
+        find_package(Catch2 3 REQUIRED)
+    endif()
+    add_subdirectory(tests)
+endif()
