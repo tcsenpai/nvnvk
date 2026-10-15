@@ -1,0 +1,98 @@
+<!--
+SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Changelog
+
+All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
+is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-10-15
+
+First public release: the NVN graphics API implemented on Vulkan, cut out of the za-nvn tree (an Eden fork, where it was developed) into its own
+repository. Everything below was written by AI coding agents under human direction ([LEGAL.md](LEGAL.md)); the claims about what was
+measured, and where, are in [docs/performance.md](docs/performance.md) and [docs/testing.md](docs/testing.md).
+
+### Added
+
+**The library**
+
+- The NVN catalogue (535 function names, API 53.x) generated from user-supplied nnheaders, with a dispatcher: `NvnVk::Call`, `FindApi`,
+  `CallUncataloged`, `SetApiHandler`. 427 functions are implemented, 87 are documented no-op or constant-answer stubs, 21 are loud stubs
+  that log one error and return 0 ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)).
+- The host interface: `NvnVk::Host` (guest memory, window, log, present policy, frame limiter, pause state), `CallContext`, `GuestMemory`,
+  `Config`, `OnHostWrite` / `OnRemap`, `BeginShutdown` / `Shutdown`, reports ([docs/hosting.md](docs/hosting.md)). A headless host is possible.
+- An object model on host side tables keyed by guest address (struct bodies are never read or written), with a canary mode that reports guest
+  writes into struct bodies.
+- Command recording into host command lists and replay on a separate thread onto Vulkan 1.3: dynamic rendering, shader objects, descriptor
+  buffers, extended dynamic state 3, hazard-driven barriers, in-pass counters and queries, compute, streaming submission.
+- Memory pools imported into Vulkan with `VK_EXT_external_memory_host` (zero copy), with a mirrored fallback; a write tracker (`mprotect` and
+  `SIGSEGV`, host-write and remap notifications) that keeps textures coherent with the guest's stores.
+- Textures: dedicated images per texture, block-linear de-swizzling on the CPU (AVX2) and on the GPU with partial updates by dirty ranges,
+  ASTC LDR decoding on the GPU (a port of a yuzu/Eden shader), depth/stencil conversions, TIC/TSC decoding, sampler mapping.
+- Shaders: SASS to SPIR-V through Eden's shader recompiler, with an NVN-specific environment (control-section parser, constant-buffer and
+  handle conventions), a shader manager with variants compiled on a worker pool, and an on-disk shader binary cache keyed by device and
+  translator ABI.
+- Transform feedback on `VK_EXT_transform_feedback`, driven by the stream-out layout decoded from the shader control section.
+- Synchronisation: queues, fences, syncs and events on one `VkQueue` and a timeline semaphore.
+- Presentation and pacing: swapchain, blit of the game's texture, interval pacing (grid, timed and quantised policies), VRR detection, a
+  synthetic pacing test (`RunPacingTest`) that needs no game, per-frame telemetry, a stall watchdog, periodic run reports and a run summary.
+- Optional diagnostics in a std-only target, `nvnvk_diag`: `crit_trace` (critical-path event ring) and `hitch_log` (hitch detector).
+- About 100 developer switches, all named `NVNVK_*` ([docs/dev-switches.md](docs/dev-switches.md)).
+
+**Build and tests**
+
+- Standalone CMake build (CMake 3.28, C++20, verified only with GCC 16.2.1) with the pinned third-party sources fetched by
+  `cmake/NvnvkDeps.cmake`: Vulkan-Headers v1.4.345, SPIRV-Headers vulkan-sdk-1.4.341.0, sirit v1.0.5, fmt 12.1.0, VulkanMemoryAllocator v3.3.0,
+  Catch2 v3.13.0, each pinned by version and SHA-512; an offline cache through `NVNVK_DEPS_DIR` ([docs/building.md](docs/building.md)).
+- Two shader-recompiler providers: `vendored` (default standalone) and `host` (default as a subdirectory, used by za-nvn).
+- Synthetic tests (Catch2): ctest labels `cpu`, `gpu`, `nvn`; GPU tests skip with exit status 77 when no usable Vulkan 1.3 device exists;
+  `NVNVK_TEST_DEVICE` and `NVNVK_VALIDATION` for the GPU tests; optional micro-benchmarks.
+- Translator tests on hand-assembled Maxwell programs (SASS written by an in-test assembler, no game data; checked against the recompiler's decoder, translated to SPIR-V, validated structurally and, with a GPU, accepted by the driver); an optional developer-only test over a directory of shader dumps (`NVNVK_TEST_SHADER_DUMPS`).
+- The translator refuses code that runs off the end of the data section with an error instead of looping (`NvnEnvironment::ReadInstruction`).
+- Generators for the committed generated files and `tools/regen-check.sh` ([tools/README.md](tools/README.md)); maintainer tools
+  `tools/maintainer/sync-recompiler.sh`, `tools/maintainer/make_nvnvk_repo.sh` and `tools/check-release.sh`.
+
+**Documentation**
+
+- Architecture, hosting guide, NVN layer, shader translation, texture backing, pacing, testing, performance and developer-switch pages, and the
+  NVN semantics notes under CC0-1.0 (`docs/semantics/`).
+- [LEGAL.md](LEGAL.md) (AI-assistance disclosure, what the repository does and does not contain, trademarks, privacy),
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [CREDITS.md](CREDITS.md), [CONTRIBUTING.md](CONTRIBUTING.md), `LICENSES/` and `REUSE.toml`.
+
+### The vendored shader recompiler (record)
+
+- `third_party/eden-shader-recompiler/` is a byte-exact snapshot of Eden (<https://git.eden-emu.dev/eden-emu/eden>) commit
+  `fecc1b4ee32bc06f736f2d138680ec948cf13ab1` (2026-10-11): `src/shader_recompiler` without `backend/glsl` and `backend/glasm` (SPIR-V subset) and
+  eight `src/common/` headers, 196 files, no local patches (`SYNC.md`, `MANIFEST.sha256`, `NOTICE.md`). Upstream licence headers are intact:
+  GPL-2.0-or-later and GPL-3.0-or-later, plus the notices of derived common headers (BSD-3-Clause, CC0-1.0, BSL-1.0) and one WTFPL script.
+- Four other Eden headers (`common_types.h`, `logging.h`, `assert.h`, `settings.h`) are replaced by stand-ins of our own in `src/compat/shim/common/`.
+- The layout canary (`nvnvk_recompiler_canary`) pins `Shader::Profile` (104 bytes, 72 members), `Shader::HostTranslateInfo` (56 bytes,
+  19 members) and `Shader::RuntimeInfo` (5328 bytes, 18 members); a recompiler update that changes one of them fails the build until the
+  translator adapter is reviewed.
+- Providers are exclusive: CMake refuses `vendored` in a program that already has a target named `common` or `shader_recompiler`, because the
+  recompiler must exist exactly once per program.
+
+### Changed
+
+- **Environment variables.** The library reads only `NVNVK_*` names. The names inherited from the host it was written in are gone:
+  `EDEN_NVN_<X>` is now `NVNVK_<X>` (for example `NVNVK_CACHE_DIR`, `NVNVK_WAITLOG`, `NVNVK_TIMELINE`, `NVNVK_SUMMARY`, `NVNVK_SHADER_*`), and
+  `EDEN_HITCH` and `EDEN_HITCH_MS` are now `NVNVK_HITCH` and `NVNVK_HITCH_MS`. A host whose users or scripts still set the old names has to map
+  them before `Initialize` (za-nvn does this on its side). `Config::allow_env_overrides = false` closes the `NVNVK_*` names.
+- The default state directory (shader cache, run summary) is `$XDG_CACHE_HOME/nvnvk`, else `$HOME/.cache/nvnvk` (it was under `eden/nvn`).
+  A host can set `Config::cache_dir`.
+
+### Known limitations
+
+- **One title has been run**, and it calls 251 of the 535 functions; the other 284 are untested, whether implemented or not.
+- Linux x86-64 only; measured on one machine (an NVIDIA RTX 4060 laptop GPU, one driver version); other GPUs and drivers are untested, and one
+  early try on an AMD GPU did not render.
+- Parity with the emulator's own Maxwell path was measured on one scene under a frame cap only (30.0 vs 29.9 fps, about 8 % less CPU); the
+  uncapped comparison was never measured. Real-display pacing claims are mostly simulated or unverified ([docs/pacing.md](docs/pacing.md)).
+- The recompiler's own limits are inherited (for example 2D-rect texture queries), see [docs/shader-translation.md](docs/shader-translation.md).
+- The minimal host in [docs/hosting.md](docs/hosting.md) passes a syntax check only; it was not linked or run. The standalone CMake build is new
+  in this release.
+- No ABI promise; the C++ API and the developer switches may change in any release.
