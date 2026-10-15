@@ -117,3 +117,21 @@ if (NOT MSVC)
     target_compile_options(nvnvk PRIVATE -Wall -Wextra -Wno-conversion -Wno-shadow)
 endif()
 
+# ---- shader recompiler provider ---------------------------------------------------------------------------------------------
+if (NVNVK_SHADER_RECOMPILER_PROVIDER STREQUAL "host")
+    target_link_libraries(nvnvk PRIVATE ${NVNVK_RECOMPILER_TARGET})
+    # the host's target may be defined after this directory: check once the whole configure step is done
+    function(nvnvk_check_host_recompiler)
+        if (NOT TARGET ${NVNVK_RECOMPILER_TARGET})
+            message(FATAL_ERROR "nvnvk: NVNVK_SHADER_RECOMPILER_PROVIDER=host needs a target named '${NVNVK_RECOMPILER_TARGET}' "
+                "(yuzu/Eden's shader_recompiler) from the parent project")
+        endif()
+    endfunction()
+    cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL nvnvk_check_host_recompiler)
+elseif (NVNVK_SHADER_RECOMPILER_PROVIDER STREQUAL "vendored")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/NvnvkVendoredRecompiler.cmake)
+    target_link_libraries(nvnvk PRIVATE ${NVNVK_RECOMPILER_TARGET})
+else()
+    message(FATAL_ERROR "nvnvk: NVNVK_SHADER_RECOMPILER_PROVIDER must be host or vendored (is '${NVNVK_SHADER_RECOMPILER_PROVIDER}')")
+endif()
+
