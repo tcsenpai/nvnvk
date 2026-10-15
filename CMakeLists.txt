@@ -135,3 +135,10 @@ else()
     message(FATAL_ERROR "nvnvk: NVNVK_SHADER_RECOMPILER_PROVIDER must be host or vendored (is '${NVNVK_SHADER_RECOMPILER_PROVIDER}')")
 endif()
 
+# The recompiler-layout canary (tools/maintainer/sync-recompiler.sh builds it): only the adapter translation unit, whose static_asserts
+# pin Profile / HostTranslateInfo / RuntimeInfo.
+add_library(nvnvk_recompiler_canary OBJECT EXCLUDE_FROM_ALL ${NVNVK_SRC_DIR}/program/shader_translator_adapter.cpp)
+target_include_directories(nvnvk_recompiler_canary PRIVATE ${NVNVK_SRC_DIR} ${NVNVK_INCLUDE_DIR})
+target_link_libraries(nvnvk_recompiler_canary PRIVATE Vulkan::Headers GPUOpen::VulkanMemoryAllocator fmt::fmt ${NVNVK_RECOMPILER_TARGET})
+target_compile_features(nvnvk_recompiler_canary PRIVATE cxx_std_20)
+

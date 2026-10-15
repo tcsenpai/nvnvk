@@ -18,12 +18,20 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_problems.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_memory.cpp
+    ${NVNVK_SRC_DIR}/program/program_abi.cpp
+    ${NVNVK_SRC_DIR}/program/nvn_environment.cpp
+    ${NVNVK_SRC_DIR}/program/shader_translator_adapter.cpp
+    ${NVNVK_SRC_DIR}/program/translator.cpp
+    ${NVNVK_SRC_DIR}/program/shader_host.cpp
+    ${NVNVK_SRC_DIR}/program/shader_cache.cpp
+    ${NVNVK_SRC_DIR}/program/used_list.cpp
 )
 set(NVNVK_VMA_SOURCE ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp)
 
