@@ -16,17 +16,24 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_canary.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_command_buffer.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_draw.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_executor.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_frame_dump.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_problems.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_runtime.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_texture.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_commands.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_memory.cpp
     ${NVNVK_SRC_DIR}/api/nvn_vk_api_program.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_state.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_texture.cpp
     ${NVNVK_SRC_DIR}/program/program_abi.cpp
     ${NVNVK_SRC_DIR}/program/nvn_environment.cpp
     ${NVNVK_SRC_DIR}/program/shader_translator_adapter.cpp
