@@ -69,3 +69,51 @@ if (NVNVK_DIAG_ONLY)
     return()
 endif()
 
+# ---- dependencies: the parent project's targets when they exist, system packages otherwise ----------------------------------
+if (NVNVK_FETCH_DEPS)
+    if (CMAKE_VERSION VERSION_LESS 3.28)
+        message(FATAL_ERROR "nvnvk: NVNVK_FETCH_DEPS needs CMake >= 3.28 (is ${CMAKE_VERSION}); or pass -DNVNVK_FETCH_DEPS=OFF and provide the packages")
+    endif()
+    list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+    include(NvnvkDeps)
+endif()
+if (NOT Vulkan_LIBRARY)
+    find_library(Vulkan_LIBRARY NAMES vulkan vulkan-1)
+endif()
+if (NOT Vulkan_LIBRARY)
+    message(FATAL_ERROR "nvnvk: the Vulkan loader (libvulkan) was not found; install the Vulkan loader development package")
+endif()
+if (NOT TARGET Vulkan::Headers)
+    find_package(Vulkan)
+endif()
+if (NOT TARGET Vulkan::Headers)
+    message(FATAL_ERROR "nvnvk: no Vulkan::Headers target (use -DNVNVK_FETCH_DEPS=ON, CMake >= 3.21 FindVulkan, or the parent's Vulkan-Headers)")
+endif()
+if (NOT TARGET GPUOpen::VulkanMemoryAllocator)
+    find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+endif()
+if (NOT TARGET fmt::fmt)
+    find_package(fmt REQUIRED)
+endif()
+
+# ---- nvnvk ------------------------------------------------------------------------------------------------------------------
+include(${NVNVK_SRC_DIR}/nvnvk_sources.cmake)
+set(NVNVK_LIB_SOURCES ${NVNVK_SOURCES})
+if (NVNVK_VMA_IMPLEMENTATION)
+    list(APPEND NVNVK_LIB_SOURCES ${NVNVK_VMA_SOURCE})
+endif()
+add_library(nvnvk STATIC ${NVNVK_LIB_SOURCES})
+add_library(nvnvk::nvnvk ALIAS nvnvk)
+target_include_directories(nvnvk PUBLIC ${NVNVK_INCLUDE_DIR} PRIVATE ${NVNVK_SRC_DIR})
+target_compile_features(nvnvk PUBLIC cxx_std_20)
+# Position-independent code is NOT forced: -fPIC changes the code generated for every global and call of the library (GOT loads, no
+# inlining across interposable functions) and measurably slows the replay and call paths. Follow the parent: set
+# CMAKE_POSITION_INDEPENDENT_CODE=ON before add_subdirectory when the library goes into a shared object.
+target_link_libraries(nvnvk
+    PUBLIC nvnvk_diag Vulkan::Headers
+    PRIVATE GPUOpen::VulkanMemoryAllocator fmt::fmt Threads::Threads ${Vulkan_LIBRARY} ${CMAKE_DL_LIBS})
+if (NOT MSVC)
+    # written against plain -Wall -Wextra; a host's stricter -Wconversion / -Wshadow flags are kept off for this code
+    target_compile_options(nvnvk PRIVATE -Wall -Wextra -Wno-conversion -Wno-shadow)
+endif()
+

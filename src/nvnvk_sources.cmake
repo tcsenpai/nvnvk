@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Source list of the nvnvk library (everything under src/ except the std-only diagnostics in src/diag, which form the separate
+# target `nvnvk_diag`, and the optional VulkanMemoryAllocator implementation unit). NVNVK_SRC_DIR must point at this directory.
+# Defines NVNVK_SOURCES and, for the test libraries, NVNVK_TEXTURE_SOURCES.
+#
+# Include directories: <nvnvk>/src (private) and <nvnvk>/include (public); the Vulkan headers and VulkanMemoryAllocator
+# (`vk_mem_alloc.h`) must be visible. The VMA implementation unit nvn_vk_vma.cpp (NVNVK_VMA_SOURCE) is compiled only when the embedding
+# program does not contain the implementation itself (it must exist exactly once per process).
+set(NVNVK_SOURCES
+    ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
+)
+set(NVNVK_VMA_SOURCE )
+
+# Texture content module (block-linear de-swizzle, formats, ASTC, TIC/TSC, write tracking, NvnTextureBacking glue).
+list(APPEND NVNVK_SOURCES ${NVNVK_TEXTURE_SOURCES} )
