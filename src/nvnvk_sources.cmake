@@ -14,11 +14,14 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_timeline.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_canary.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_command_buffer.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_usage.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_api_unimplemented.cpp
+    ${NVNVK_SRC_DIR}/api/nvn_vk_api_memory.cpp
 )
 set(NVNVK_VMA_SOURCE ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp)
 
