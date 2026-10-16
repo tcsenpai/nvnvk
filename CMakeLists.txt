@@ -6,7 +6,7 @@
 #   standalone:   cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build -L cpu     (docs/building.md)
 #                 fetches the pinned third-party sources (cmake/NvnvkDeps.cmake; offline: NVNVK_DEPS_DIR) and builds the vendored
 #                 shader recompiler (third_party/eden-shader-recompiler).
-#   as a subdir:  add_subdirectory(nvnvk)  with -DNVNVK_SHADER_RECOMPILER_PROVIDER=host (za-nvn does: Eden's own shader_recompiler)
+#   as a subdir:  add_subdirectory(nvnvk)  with -DNVNVK_SHADER_RECOMPILER_PROVIDER=host (nvn-native does: Eden's own shader_recompiler)
 #
 # Variables / options:
 #   NVNVK_SHADER_RECOMPILER_PROVIDER  vendored | host (default: vendored standalone, host as a subdirectory). `vendored`: the snapshot in
@@ -26,7 +26,7 @@
 
 cmake_minimum_required(VERSION 3.22)
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(nvnvk VERSION 0.1.0 LANGUAGES C CXX)
+    project(nvnvk VERSION 0.2.0 LANGUAGES C CXX)
     set(NVNVK_IS_TOP_LEVEL ON)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)

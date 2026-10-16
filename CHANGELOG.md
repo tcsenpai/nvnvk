@@ -8,7 +8,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
-## [Unreleased]
+## [0.2.0] - 2026-10-17
+
+The reference host is now **nvn-native**, the generic Eden-fork host cut out of za-nvn; game-specific parts (verified hook sites, the
+frame-rate patch) live in per-game repositories built on it (for example za-nvn). Nothing in the library's API changed for this.
 
 ### Added
 

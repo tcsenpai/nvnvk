@@ -46,7 +46,8 @@ if root is None:
     root = os.environ['NVNVK_CHECK_ROOT']
 root = os.path.abspath(root)
 
-IDENT = ('za-nvn contributors', 'noreply@invalid')
+# generic commit identities: the 0.1.0 history was made as za-nvn contributors, later commits as nvnvk contributors
+IDENTS = (('za-nvn contributors', 'noreply@invalid'), ('nvnvk contributors', 'noreply@invalid'))
 TRAILER = 'Assisted-by: AI coding agents (see LEGAL.md)'
 HOLDER = 'Copyright 2026 nvnvk contributors'
 VENDORED = 'third_party/eden-shader-recompiler/'
@@ -259,7 +260,7 @@ if in_git:
         if not rec: continue
         h, an, ae, cn, ce, body = rec.split('\x1f', 5)
         n += 1
-        if (an, ae) != IDENT or (cn, ce) != IDENT: hits.append('%s: author/committer %s <%s> / %s <%s>' % (h[:10], an, ae, cn, ce))
+        if (an, ae) not in IDENTS or (cn, ce) not in IDENTS: hits.append('%s: author/committer %s <%s> / %s <%s>' % (h[:10], an, ae, cn, ce))
         if TRAILER not in body: hits.append(h[:10] + ': missing trailer "' + TRAILER + '"')
     check('git.authors', 'every commit has the generic identity and the Assisted-by trailer (%d commits)' % n, hits)
 else:
