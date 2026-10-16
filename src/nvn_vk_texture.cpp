@@ -157,7 +157,7 @@ std::shared_ptr<Texture> Texture::CreateStandalone(Context& ctx, s32 width, s32 
     return tex;
 }
 
-static bool BuildImageInfo(Context& ctx, const TextureParams& params, ResolvedFormat& fmt, ImageShape& shape,
+static bool BuildImageInfo(Context& ctx, const TextureParams& params, bool gpu_only, ResolvedFormat& fmt, ImageShape& shape,
                            VkImageCreateInfo& ci, VkImageFormatListCreateInfo& list, VkFormat (&formats)[2]) {
     if (static_cast<TextureTarget>(params.target) == TextureTarget::BUFFER) {
         ReportNotImplementedFeature("nvnTextureInitialize", "TEXTURE_BUFFER target (texel buffer views)");
@@ -167,7 +167,7 @@ static bool BuildImageInfo(Context& ctx, const TextureParams& params, ResolvedFo
         NVNVK_LOG_ERROR("nvnTextureInitialize: invalid target %u", params.target);
         return false;
     }
-    fmt = ResolveFormat(ctx, params.format);
+    fmt = ResolveFormat(ctx, params.format, gpu_only);
     if (!fmt.supported) {
         NVNVK_LOG_ERROR("nvnTextureInitialize: unsupported format %u", params.format);
         return false;
@@ -204,7 +204,9 @@ bool Texture::Init() {
     VkImageCreateInfo ci;
     VkImageFormatListCreateInfo list;
     VkFormat formats[2];
-    if (!BuildImageInfo(ctx, params, format, shape, ci, list, formats)) {
+    // a CPU_NO_ACCESS pool: the CPU never reads or writes the texels (ResolveFormat may then prefer a renderable format)
+    const bool gpu_only = pool && pool->kind == MemoryPool::Kind::DeviceLocal;
+    if (!BuildImageInfo(ctx, params, gpu_only, format, shape, ci, list, formats)) {
         return false;
     }
     usage = ci.usage;
@@ -305,12 +307,28 @@ ViewParams Texture::MakeView(const Guest::TextureViewData* view, ViewPurpose pur
     if (v.base_layer >= total_layers) v.base_layer = total_layers - 1;
     v.layer_count = std::clamp(v.layer_count, 1u, total_layers - v.base_layer);
 
-    const ResolvedFormat vf = (set & Format) ? ResolveFormat(ctx, view->format) : format;
+    const ResolvedFormat vf = (set & Format) ? ResolveFormat(ctx, view->format, format.gpu_only) : format;
     v.format = vf.supported ? vf.view : format.view;
     const u32 ds_mode = (set & DsMode) ? view->ds_mode : params.ds_mode;
     const u8* swz = (set & Swizzle) ? view->swizzle : params.swizzle;
     const bool alpha_one = format.info->flags & FormatFlag::AlphaOne;
-    v.swizzle = {Swz(swz[0], alpha_one), Swz(swz[1], alpha_one), Swz(swz[2], alpha_one), Swz(swz[3], alpha_one)};
+    // NVN channel selection, then what each NVN channel reads from the view format (identity except for the 16-bit packed formats)
+    const VkComponentMapping& base = vf.supported ? vf.base_swizzle : format.base_swizzle;
+    const VkComponentSwizzle base_of[4] = {base.r, base.g, base.b, base.a};
+    auto compose = [&](u32 p) {
+        VkComponentSwizzle c = Swz(swz[p], alpha_one);
+        if (c == VK_COMPONENT_SWIZZLE_IDENTITY) {
+            c = static_cast<VkComponentSwizzle>(VK_COMPONENT_SWIZZLE_R + p);
+        }
+        if (c >= VK_COMPONENT_SWIZZLE_R && c <= VK_COMPONENT_SWIZZLE_A) {
+            const VkComponentSwizzle b = base_of[c - VK_COMPONENT_SWIZZLE_R];
+            if (b != VK_COMPONENT_SWIZZLE_IDENTITY) {
+                c = b;
+            }
+        }
+        return c;
+    };
+    v.swizzle = {compose(0), compose(1), compose(2), compose(3)};
     v.aspect = aspect;
     if (purpose == ViewPurpose::Attachment) {
         v.level_count = 1;

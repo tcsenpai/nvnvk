@@ -9,6 +9,7 @@
 
 #include "catalog/nvn_types.h"
 #include "nvn_vk_context.h"
+#include "texture/tex_format.h"
 
 namespace NvnVk {
 
@@ -69,11 +70,12 @@ const FormatInfo* GetFormatInfo(u32 nvn_format) {
     return &kFormats[nvn_format];
 }
 
-ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format) {
+ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format, bool gpu_only) {
     Cache& cache = CacheFor(ctx);
+    const u32 key = nvn_format | (gpu_only ? 0x10000u : 0u);
     {
         std::scoped_lock lock{cache.mutex};
-        if (auto it = cache.map.find(nvn_format); it != cache.map.end()) {
+        if (auto it = cache.map.find(key); it != cache.map.end()) {
             return it->second;
         }
     }
@@ -81,11 +83,31 @@ ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format) {
     r.info = GetFormatInfo(nvn_format);
     if (!r.info || r.info->image == VK_FORMAT_UNDEFINED || (r.info->flags & VertexOnly)) {
         std::scoped_lock lock{cache.mutex};
-        return cache.map[nvn_format] = r;
+        return cache.map[key] = r;
     }
     r.image = r.info->image;
     r.view = r.info->view;
     const bool depth = r.info->IsDepthStencil();
+    r.gpu_only = gpu_only;
+    if (!depth && !r.info->IsCompressed()) {
+        // The image and view formats of colour formats come from texture/tex_format, the table the content backing uploads with
+        // (NVN names channels from the LSB: RGB565 = VK_FORMAT_B5G6R5_UNORM_PACK16; this generated table uses MSB-first names for
+        // the seven 16-bit packed formats). A differing image format made the backing refuse the texture ("format table
+        // mismatch": content not maintained); identical rows keep their resolution and identity base swizzle.
+        // Exception: the CPU never sees the texels of a texture in a CPU_NO_ACCESS pool (render targets), so where the exact format
+        // cannot be a colour attachment on this device (B5G6R5 and the other optional packed formats on NVIDIA) but this table's
+        // channel-swapped one can, that one is kept: the bit order then stays inside the GPU and the texture remains renderable.
+        const Tex::DeviceTexFormat d = Tex::ResolveDeviceFormat(ctx, nvn_format);
+        if (d.supported && d.storage_image != VK_FORMAT_UNDEFINED && (d.storage_image != r.image || d.storage_view != r.view)) {
+            const bool keep_renderable = gpu_only && (OptimalFeatures(ctx, r.image) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) &&
+                                         !(OptimalFeatures(ctx, d.storage_image) & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
+            if (!keep_renderable) {
+                r.image = d.storage_image;
+                r.view = d.storage_view;
+                r.base_swizzle = d.view_swizzle;
+            }
+        }
+    }
     VkFormatFeatureFlags feat = OptimalFeatures(ctx, r.image);
     if (!(feat & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) || !(feat & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
         // Depth fallbacks (D24 is not universal) and decoded fallbacks for compressed formats.
@@ -113,7 +135,7 @@ ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format) {
                        r.info->name, ctx.caps.device_name.c_str());
     }
     std::scoped_lock lock{cache.mutex};
-    return cache.map[nvn_format] = r;
+    return cache.map[key] = r;
 }
 
 } // namespace NvnVk

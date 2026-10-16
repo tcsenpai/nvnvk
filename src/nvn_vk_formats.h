@@ -50,13 +50,19 @@ struct ResolvedFormat {
     VkFormat image{VK_FORMAT_UNDEFINED};     ///< VkImage creation format after fallbacks
     VkFormat view{VK_FORMAT_UNDEFINED};      ///< default view format after fallbacks
     VkImageUsageFlags usage{};               ///< usage flags valid for this format
+    /// What each NVN channel (R,G,B,A) reads from `view` (IDENTITY = the same channel). Non-identity only when the image format
+    /// comes from texture/tex_format (16-bit packed formats: the NVN LSB-first channel order, possibly through a sibling format
+    /// plus remap); composed with the NVN view swizzle by Texture::MakeView.
+    VkComponentMapping base_swizzle{};
     bool supported{};                        ///< usable as an image format at all
     bool needs_decode{};                     ///< stored decoded in RGBA8 because the device lacks the format (ASTC/BC)
     bool substituted{};                      ///< a different (compatible) depth format was chosen
+    bool gpu_only{};                         ///< resolved for a texture whose texels the CPU never sees (see ResolveFormat)
 };
 
-/// Resolve `nvn_format` against `ctx` (cached per context; thread safe).
-ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format);
+/// Resolve `nvn_format` against `ctx` (cached per context; thread safe). `gpu_only`: the texture lives in a CPU_NO_ACCESS pool, so
+/// renderability wins over the CPU-visible channel order where the device cannot render to the exact 16-bit packed format.
+ResolvedFormat ResolveFormat(Context& ctx, u32 nvn_format, bool gpu_only = false);
 
 /// Row/image geometry helpers (all in texels / bytes of the *NVN* format, i.e. of the data in guest buffers).
 inline u32 BlocksAcross(const FormatInfo& f, u32 texels) { return (texels + f.block_w - 1) / f.block_w; }

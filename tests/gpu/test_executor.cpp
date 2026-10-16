@@ -19,6 +19,7 @@
 
 #include "harness/env.h"
 #include "test_framework.h"
+#include "texture/tex_format.h"
 
 using namespace harness;
 
@@ -942,6 +943,14 @@ GPU_TEST(ExecutorFormats) {
             continue;
         }
         NvnVk::ResolvedFormat r = NvnVk::ResolveFormat(*NvnVk::GetContext(), f);
+        if (!info->IsDepthStencil() && !info->IsCompressed()) {
+            // the image the texture is created with must be the one the content backing uploads to (else: content not maintained)
+            const NvnVk::Tex::DeviceTexFormat dev = NvnVk::Tex::ResolveDeviceFormat(*NvnVk::GetContext(), f);
+            if (dev.supported && r.supported) {
+                CHECK_EQ(static_cast<int>(r.image), static_cast<int>(dev.storage_image));
+                CHECK_EQ(static_cast<int>(r.view), static_cast<int>(dev.storage_view));
+            }
+        }
         TexDesc d;
         d.format = static_cast<Format>(f);
         d.width = d.height = 48; // multiple of every ASTC block edge
