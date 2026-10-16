@@ -383,7 +383,10 @@ bool Context::CreateDevice() {
         chain.f2.pNext = pt_available ? static_cast<void*>(&pt_feat) : static_cast<void*>(&pid2_feat);
     }
     vkGetPhysicalDeviceFeatures2(physical_device, &chain.f2);
-    chain.f2.features.robustBufferAccess = VK_FALSE;
+    // robustBufferAccess2 requires robustBufferAccess (VUID-VkPhysicalDeviceRobustness2FeaturesEXT-robustBufferAccess2-04000);
+    // without robustBufferAccess2 neither is enabled.
+    chain.robustness2.robustBufferAccess2 = chain.robustness2.robustBufferAccess2 && chain.f2.features.robustBufferAccess;
+    chain.f2.features.robustBufferAccess = chain.robustness2.robustBufferAccess2;
     chain.robustness2.nullDescriptor = VK_FALSE;
     chain.robustness2.robustImageAccess2 = VK_FALSE;
 
