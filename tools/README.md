@@ -27,7 +27,7 @@ Other scripts in this directory are developer tools, not generators: `extract_re
 dumps of the user's own game (they need a trace reader that is not part of this repository and must never be committed with data).
 
 Not reproducible offline: `src/nvn_vk_pacing_fixture.inc` (display intervals of a real telemetry recording, written by
-`za-nvn: tools/perf/gen_pacing_fixture.py` of the host tree from a CSV that is not stored).
+`nvn-native: tools/perf/gen_pacing_fixture.py` of the host tree from a CSV that is not stored).
 
 ## regen-check.sh
 

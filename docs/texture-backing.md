@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 This page explains how texture data the game writes into NVN memory pools becomes `VkImage` content on the host GPU, and how the layer notices that the game changed it. It covers the texture module (`src/texture/` and `texture_layout.*`): descriptor layouts, formats, the Maxwell block-linear (GOB) layout and its GPU and CPU kernels, ASTC and depth/stencil emulation, sampler mapping, content tracking, the pool resolver, audits, and memory use.
 
-Related pages: [architecture](architecture.md), [the NVN layer](nvn-layer.md), [shader translation](shader-translation.md), game profiles (za-nvn: `docs/dev/game-profiles.md`), [performance](performance.md), [testing](testing.md).
+Related pages: [architecture](architecture.md), [the NVN layer](nvn-layer.md), [shader translation](shader-translation.md), game profiles (nvn-native: `docs/dev/game-profiles.md`), [performance](performance.md), [testing](testing.md).
 
 **Evidence tags.** **[measured]** is a number from our measurement records, taken on one machine (RTX 4060 Laptop GPU, NVIDIA driver 595.x, AMD Zen 5 CPU, Fedora 44), with the conditions given. **[inferred]** is something we reasoned from code or data but did not prove. **[unverified]** is believed but not checked. Other GPUs and drivers are untested.
 
@@ -302,7 +302,7 @@ This is the part that keeps stale textures away. The aim: **never miss a CPU wri
 | Writer | How we see it |
 |---|---|
 | Guest code running in the JIT stores through the **fastmem arena** (the mapping the GPU also imports) | The tracker protects tracked pages read-only; the first store faults, is recorded, and retried. |
-| The host itself writes guest memory (HLE file reads, kernel copies, host hooks) via the **physical backing mapping** | The host's own memory observer (in za-nvn: hunks in `core/memory.cpp` that call a `HostMemoryObserver` after the data landed) forwards each write to `NvnVk::OnHostWrite(vaddr, size)`; `GuestWriteRegistry` maps the guest address to a tracker range and calls `MarkDirty`. |
+| The host itself writes guest memory (HLE file reads, kernel copies, host hooks) via the **physical backing mapping** | The host's own memory observer (in nvn-native: hunks in `core/memory.cpp` that call a `HostMemoryObserver` after the data landed) forwards each write to `NvnVk::OnHostWrite(vaddr, size)`; `GuestWriteRegistry` maps the guest address to a tracker range and calls `MarkDirty`. |
 | `svc` map, unmap, set-permission change the arena mapping under a tracked range | The host reports them through `NvnVk::OnRemap(vaddr, size, kind, backing_host_addr)` and the tracker detaches or re-arms the affected pages. |
 | `nvnTextureFlushTexels` | The game says it wrote texels: `UploadFromPool` marks the **whole** texture CPU-written (a software hint, `MarkDirty`; the region argument is ignored, conservatively) and clears its GPU-authoritative flag. (`nvnMemoryPoolFlushMappedRange` does nothing for coherent imported pools and does not feed the tracker.) |
 | GPU writes | Not CPU writes: not tracked, by design. |
@@ -349,7 +349,7 @@ A texture the GPU writes (attachment, clear, copy, blit or storage-image destina
 
 Aliasing (placed resources): each texture polls its own windows, so two sampled textures over the same memory both see CPU writes. A texture the GPU wrote and that aliases memory later read as a *different* texture is not supported.
 
-*Sources: src/texture/{write_tracker.h,write_tracker.cpp,guest_write_registry.h,range_index.h,hash_poll_source.h,dirty_plan.h}, backing/texture_backing_nvn.cpp; za-nvn: src/video_core/nvn_glue/nvn_native.cpp (observer adapter); nvnvk.cpp (ConfigureWriteTracking, hot policy)*
+*Sources: src/texture/{write_tracker.h,write_tracker.cpp,guest_write_registry.h,range_index.h,hash_poll_source.h,dirty_plan.h}, backing/texture_backing_nvn.cpp; nvn-native: src/video_core/nvn_glue/nvn_native.cpp (observer adapter); nvnvk.cpp (ConfigureWriteTracking, hot policy)*
 
 ## 12. Audits
 

@@ -11,6 +11,8 @@ This page collects the performance numbers of the project, each with the conditi
 
 **Hardware.** Every number here was measured on **one machine**: an RTX 4060 Laptop GPU (NVIDIA driver 595.x), an AMD Zen 5 laptop CPU (4 fast and 8 compact cores, 24 threads), Fedora 44. Other GPUs, other CPUs, AMD and Intel Vulkan drivers are **untested**.
 
+**Host and game.** The numbers that need a game were measured with the za-nvn game executable: the za-nvn game repository (an example game repository) built on the reference host nvn-native. The runs were made while host and game pack were still one repository (za-nvn), before nvn-native was split out of it. The game, the scene and its measurements belong to that game repository; they are kept here because they are the only measurements of the layer under a real program.
+
 **Two kinds of numbers, kept apart.**
 
 | | Benchmark (sections 1, 3-5) | Real session (section 2) |
@@ -215,7 +217,7 @@ These changes were built and measured and either showed no gain or were never wo
 
 ## 5b. Cost of the host/library boundary
 
-`tests/bench/bench_call_boundary.cpp` (configure with `-DNVNVK_BUILD_BENCHMARKS=ON`, target `bench_call_boundary`) times `NvnVk::Call` over a fixed pattern of 10 300 calls (one frame's worth) spread over all 535 catalogue functions, with trivial handlers. **[measured]** in the real za-nvn build (Release, the NVIDIA machine, 3 runs, best round of 5 each; the spread between runs is about +-1 ns):
+`tests/bench/bench_call_boundary.cpp` (configure with `-DNVNVK_BUILD_BENCHMARKS=ON`, target `bench_call_boundary`) times `NvnVk::Call` over a fixed pattern of 10 300 calls (one frame's worth) spread over all 535 catalogue functions, with trivial handlers. **[measured]** in the build tree of the za-nvn game executable (nvnvk as a subdirectory of the host, Release, the NVIDIA machine, 3 runs, best round of 5 each; the spread between runs is about +-1 ns):
 
 | What | ns per call |
 |---|---|
@@ -251,7 +253,7 @@ Parity: no regression beyond the run-to-run spread (the idle "time inside NVN ca
 
 ## 7. The loading-card hang (about 1 in 18 boots, not our bug)
 
-After pressing Continue the game occasionally never gets past its loading phase: the screen stays on the loading card, or shows a black 3D scene with an in-game tutorial overlay, and presents keep going. The behavioural description is in the host's game notes; this section only gives the counts. A three-arm control compared the project's build, an earlier installed build and **unmodified Eden** (own GPU path) with the same scripted boot (title -> Continue -> in-game scene within 90 s; hang = no scene in 90 s and the end screen is not the title):
+After pressing Continue the game occasionally never gets past its loading phase: the screen stays on the loading card, or shows a black 3D scene with an in-game tutorial overlay, and presents keep going. The behavioural description is in the game's repository (za-nvn: `docs/re/loading-hang.md`); this section only gives the counts. A three-arm control compared the project's build, an earlier installed build and **unmodified Eden** (own GPU path) with the same scripted boot (title -> Continue -> in-game scene within 90 s; hang = no scene in 90 s and the end screen is not the title):
 
 | Arm | Boots | Hangs | Rate | Wilson 95 % interval |
 |---|---|---|---|---|

@@ -14,7 +14,8 @@
 #
 # Re-running it on a checkout of a release tag reproduces the same trees (the commit dates are fixed, the identity is generic), which is
 # how the series can be audited: `git rev-parse HEAD^{tree}` of the rebuilt repository equals that of the release.
-# Every commit gets the identity `za-nvn contributors <noreply@invalid>` and the trailer `Assisted-by: AI coding agents (see LEGAL.md)`.
+# Every commit gets the identity `za-nvn contributors <noreply@invalid>` (the project the library was cut out of) and the trailer
+# `Assisted-by: AI coding agents (see LEGAL.md)`.
 set -euo pipefail
 exec python3 - "$@" <<'PY'
 import collections, os, re, shutil, subprocess, sys

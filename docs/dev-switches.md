@@ -12,8 +12,8 @@ and every one of them defaults to the safe, tested behaviour.
 **Naming.** Every variable the library reads starts with `NVNVK_` (the process variables `HOME`, `XDG_CACHE_HOME`, `TMPDIR` and a few
 window-system names used for telemetry metadata are the only others). Earlier versions of this code, written inside the Eden fork,
 used `EDEN_NVN_*` and `EDEN_HITCH*` names: they are **not read any more**. A host that still sets the old names must map them to the new
-ones itself (`EDEN_NVN_<X>` became `NVNVK_<X>`, `EDEN_HITCH` and `EDEN_HITCH_MS` became `NVNVK_HITCH` and `NVNVK_HITCH_MS`; za-nvn does
-this on its side). The hook-mode switch of that host (`EDEN_NVN=off|trace|native`) belongs to the host, not to the library, and is not
+ones itself (`EDEN_NVN_<X>` became `NVNVK_<X>`, `EDEN_HITCH` and `EDEN_HITCH_MS` became `NVNVK_HITCH` and `NVNVK_HITCH_MS`; the launcher
+of nvn-native sets the `NVNVK_*` names directly). The hook-mode switch of that host (`EDEN_NVN=auto|native|trace|off`) belongs to the host, not to the library, and is not
 listed here.
 
 **How the table below was made.** Every environment name that appears in a `GetEnv("...")` call under `src`, plus the five names read

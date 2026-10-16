@@ -7,9 +7,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 This page explains how the project is tested, which tests anybody can run (no game, no keys, no GPU required for most), which checks need a real game and are for maintainers only, and what each check can and cannot tell you.
 
-**Two scopes.** The project is split into the NVN->Vulkan **layer** (the library `nvnvk`, this repository) and the **Eden-side** fork (`za-nvn`, a separate repository that embeds the layer: core, JIT, launcher, game profile). This page covers both because the Eden-side checks exercise the layer: every section is tagged **[layer]** or **[Eden side]** (or both), and sections 2, 3 and 11 list the two scopes separately. The layer tests depend only on the layer's own code, Catch2, fmt and the shader recompiler (vendored in `third_party/eden-shader-recompiler/`, or the target the host provides: `NVNVK_RECOMPILER_TARGET`, default `shader_recompiler`).
+**Two scopes.** The project is split into the NVN->Vulkan **layer** (the library `nvnvk`, this repository) and the **Eden side**: the reference host `nvn-native` (a separate repository that embeds the layer: core, JIT, launcher, game-profile and game-pack machinery), on which per-game repositories (for example za-nvn) build their game executables. This page covers both because the Eden-side checks exercise the layer: every section is tagged **[layer]** or **[Eden side]** (or both), and sections 2, 3 and 11 list the two scopes separately. The procedures that need a game were run with the za-nvn game executable on nvn-native. The layer tests depend only on the layer's own code, Catch2, fmt and the shader recompiler (vendored in `third_party/eden-shader-recompiler/`, or the target the host provides: `NVNVK_RECOMPILER_TARGET`, default `shader_recompiler`).
 
-> **Paths:** the CMake files are the source of truth: `CMakeLists.txt` (options, `NVNVK_BUILD_TESTS`) and `tests/CMakeLists.txt` (layer tests) in this repository; for the Eden side `za-nvn: src/tests/CMakeLists.txt` (hooks the layer tests in and holds the Eden-side game-profile test) and `za-nvn: src/tests/jit_litmus/CMakeLists.txt`. If a name below does not exist in your tree, grep those files.
+> **Paths:** the CMake files are the source of truth: `CMakeLists.txt` (options, `NVNVK_BUILD_TESTS`) and `tests/CMakeLists.txt` (layer tests) in this repository; for the Eden side `nvn-native: src/tests/CMakeLists.txt` (hooks the layer tests in and holds the game-profile test) and `nvn-native: src/tests/jit_litmus/CMakeLists.txt`. In the **[Eden side]** sections a path without a prefix is relative to the nvn-native tree. If a name below does not exist in your tree, grep those files.
 
 Labels: **[measured]** = observed in a run described in the sources; **[inferred]** = argued, not observed; **[unverified]** = not run.
 
@@ -35,7 +35,6 @@ Labels: **[measured]** = observed in a run described in the sources; **[inferred
 | `data/` | **synthetic** ASTC golden files (`astc_<w>x<h>_{ldr,srgb}.bin`) | - |
 | `../tools/` (`tools/`) | `gen_astc_vectors.sh` / `.py` regenerate the golden files (fetches and builds `astcenc`, a test oracle, needs network once) | only to regenerate |
 | `bench/` | micro-benchmarks (block-linear, ASTC, write tracker), built only with `-DNVNVK_BUILD_BENCHMARKS=ON`, not run by ctest | - |
-| `tools/*.py`, `tools/perf/` (repo-level `tools/`) | Python unit tests of the telemetry report, the telemetry analysis and the pacing simulator, registered as ctest entries `nvn_py_telemetry` and `nvn_py_pacing_sim` when Python 3 with numpy is found | Python 3 + numpy |
 
 ### 2.2 [Eden side] Tests outside the layer
 
@@ -43,14 +42,15 @@ Labels: **[measured]** = observed in a run described in the sources; **[inferred
 |---|---|---|
 | `src/tests/jit_litmus/` | TSO/atomics litmus harness for the JIT (`nvn_jit_litmus`), built only with `-DNVN_JIT_LITMUS=ON`; `gen.py` regenerates the committed `code.inc` | x86-64 host, at least 4 usable CPUs |
 | `tools/run-dynarmic-tests.sh` | builds and runs Dynarmic's own unit tests from the in-tree build | nothing |
-| game-profile test (own Catch2 executable declared in `za-nvn: src/tests/CMakeLists.txt`) | the profile selection and instruction-word verification logic against a **fake memory of synthetic words** (see `za-nvn: docs/dev/game-profiles.md`); the target is `game_profile_tests`; every test case is its own ctest entry `game_profile::<case>` with the labels `nvn-cpu` and `game-profile`, so `ctest -L cpu` runs it | nothing |
+| game-profile test (own Catch2 executable declared in `nvn-native: src/tests/CMakeLists.txt`) | the profile selection and instruction-word verification logic against a **fake memory of synthetic words** and the synthetic test pack (see `nvn-native: docs/dev/game-profiles.md`); the target is `game_profile_tests`; every test case is its own ctest entry `game_profile::<case>` with the labels `nvn-cpu` and `game-profile`, so `ctest -L cpu` runs it | nothing |
 | launcher / config tests | whatever the launcher work registers in `src/tests/CMakeLists.txt` | nothing |
+| `tools/*.py`, `tools/perf/` | Python unit tests of the telemetry report, the telemetry analysis and the pacing simulator, registered as ctest entries `nvn_py_telemetry` and `nvn_py_pacing_sim` (label `nvn-cpu-py`) when Python 3 with numpy is found | Python 3 + numpy |
 | `src/tests/` (Eden's own `tests` executable) | upstream Eden tests, unchanged | - |
 | `tools/check-release.sh`, `tools/ci-build-test.sh` | the publication-hygiene gate (section 10), and a CI-style fresh configure + build + `ctest` of the non-GPU set | git, bash, GNU grep |
 
 Earlier, the layer's tests lived in a standalone suite (which depended on a sibling checkout, absolute paths and local game shader dumps) and next to the texture module. The pure and synthetic parts moved to the layout above. The old game-dump-driven shader tests were replaced by the synthetic translator tests of section 4.1 (nothing captured is committed) and the optional developer-only dump test.
 
-*Sources: the CMake files named above; tests/ and tools/ of this repository; za-nvn: src/tests/*
+*Sources: the CMake files named above; tests/ and tools/ of this repository; nvn-native: src/tests/*
 
 ## 3. Building and running
 
@@ -65,7 +65,7 @@ ctest --test-dir build -L cpu --output-on-failure       # quick, game-free, GPU-
 ctest --test-dir build -L gpu --output-on-failure       # needs a Vulkan 1.3 device; skips cleanly without one
 ```
 
-A host that embeds the layer (`za-nvn`) hooks `tests` in itself (`za-nvn: src/tests/CMakeLists.txt`, Eden's test option `YUZU_TESTS`); typical:
+A host that embeds the layer (`nvn-native`) hooks `tests` in itself (`nvn-native: src/tests/CMakeLists.txt`, Eden's test option `YUZU_TESTS`); typical, in the host tree:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DYUZU_TESTS=ON
@@ -80,11 +80,11 @@ tools/ci-build-test.sh [--with-gpu] [--with-bench] [--check-release]   # the sam
 
 Details (verified in `tests/CMakeLists.txt`):
 
-* Two Catch2 executables: **`nvn_tests`** (no Vulkan device; ctest label `nvn-cpu`) and **`nvn_gpu_tests`** (needs a device and the shader recompiler, so a much bigger build; label `nvn-gpu`; `SKIP_RETURN_CODE 77`). The Python entries carry the label `nvn-cpu-py`. `ctest -L` takes a regular expression, so `-L cpu` matches both `nvn-cpu` and `nvn-cpu-py`, `-L gpu` the device tests and `-L nvn` all of them. Every Catch2 test case is registered **separately** (names `nvn::<case>` and `nvn_gpu::<case>`), one process per case, so the `mprotect`-based write-tracker tests cannot interfere with each other. Use `ctest -R <pattern>` for one case.
+* Two Catch2 executables: **`nvn_tests`** (no Vulkan device; ctest label `nvn-cpu`) and **`nvn_gpu_tests`** (needs a device and the shader recompiler, so a much bigger build; label `nvn-gpu`; `SKIP_RETURN_CODE 77`). In a host build the host's Python entries (section 2.2) carry the label `nvn-cpu-py`. `ctest -L` takes a regular expression, so `-L cpu` matches both `nvn-cpu` and `nvn-cpu-py`, `-L gpu` the device tests and `-L nvn` all of them. Every Catch2 test case is registered **separately** (names `nvn::<case>` and `nvn_gpu::<case>`), one process per case, so the `mprotect`-based write-tracker tests cannot interfere with each other. Use `ctest -R <pattern>` for one case.
 * GPU tests: `NVNVK_TEST_DEVICE=<device name substring|index>` picks the device; `NVNVK_VALIDATION=1` turns the validation layer on (section 5.1); `NVNVK_TEST_VERBOSE=1` shows the layer's log, which is silenced otherwise.
 * Knobs for long runs: `WT_STRESS_ROUNDS` (write-tracker stress), `NVNVK_ASTC_FUZZ_SCALE` (random ASTC blocks).
 * `-DNVNVK_BUILD_BENCHMARKS=ON` builds the three `bench_*` programs (not run by ctest).
-* Python by hand: `cd tools && python3 -m unittest test_telemetry_report test_telemetry_analyze` and `cd tools/perf && python3 -m unittest test_pacing_sim`.
+* Python by hand (host tree): `cd tools && python3 -m unittest test_telemetry_report test_telemetry_analyze` and `cd tools/perf && python3 -m unittest test_pacing_sim`.
 * The pure pacing and barrier tests were originally single-file programs (`g++ -std=c++20 -I<repo>/src <test>.cpp` printing "all checks passed"). They are now Catch2 cases in `units/test_pacing.cpp` and `units/test_barrier_logic.cpp`; use `ctest -R` or `nvn_tests "<case>"`.
 
 ### 3.2 [Eden side]
@@ -93,7 +93,7 @@ Details (verified in `tests/CMakeLists.txt`):
 * Dynarmic's own tests: `tools/run-dynarmic-tests.sh` (env: `BUILD_DIR`, `JOBS`, `CPM_SOURCE_CACHE`, `BUILD_TYPE`, `TEST_ENV`, `CATCH_ARGS`; exit status is the test run's).
 * Game-profile and launcher tests: they are part of the normal `YUZU_TESTS` build in `src/tests/CMakeLists.txt`; run them with `ctest -N` to list and `ctest -R <name>` to run.
 
-*Sources: tests/CMakeLists.txt; [building.md](building.md) section 5; za-nvn: src/tests/CMakeLists.txt, src/tests/jit_litmus/CMakeLists.txt, tools/ci-build-test.sh, tools/run-dynarmic-tests.sh*
+*Sources: tests/CMakeLists.txt; [building.md](building.md) section 5; nvn-native: src/tests/CMakeLists.txt, src/tests/jit_litmus/CMakeLists.txt, tools/ci-build-test.sh, tools/run-dynarmic-tests.sh*
 
 ## 4. [layer] What the game-free tests cover
 
@@ -204,13 +204,13 @@ Exit status: 0 pass; 1 a forbidden outcome, an invariant violation or a timeout;
 
 `difft` loads the game's main module and runs **3 000 of its functions with 3 seeded random register/heap inputs each** (8 996 cases) through a fresh, emulator-configured JIT per case, hashing registers, FP/vector state and the memory written. It compares configurations of the same JIT against each other. Because it executes the game's code it **cannot be part of the repository's CI and no game bytes may be committed**. **[measured]**: baseline reruns, lean frame, forward links and all three combined switches: 0 register/status mismatches and 0 memory mismatches over 8 347 identical cases each (649 cases are skipped by timeout in every configuration); see [performance.md](performance.md), section 4.2, for the one unexplained batch. The harness also found, as a by-product, that a reused JIT instance leaks state between cases (baseline behaviour, not investigated).
 
-*Sources: za-nvn: src/tests/jit_litmus/harness.cpp and CMakeLists.txt; za-nvn: tools/run-dynarmic-tests.sh; the maintainers' measurement logs (the raw logs are not part of this repository).*
+*Sources: nvn-native: src/tests/jit_litmus/harness.cpp and CMakeLists.txt; nvn-native: tools/run-dynarmic-tests.sh; the maintainers' measurement logs (the raw logs are not part of this repository).*
 
 ## 7. [layer] Pixel equivalence with SSIM, and its limits
 
 **What it is for.** A change that is meant to be output-neutral (barrier reduction, replay optimisations, recording changes) must not change what is drawn. We compare frames of the new build with frames of the old one.
 
-**The method (`tools/verify/cmp_scenes.py`, `compare_frames.py`).**
+**The method (the maintainers' rig scripts `cmp_scenes.py`, `compare_frames.py`; not published, because they drive the game).**
 
 1. Run the same scripted scene on both builds on a private Xvfb display (`run_session.py`), capturing PNGs of the render area at fixed points (title, station, menu, gameplay and so on). Frames are pooled per **scene group**.
 2. For every test frame find the most similar frame of the pooled reference group (luma SSIM at 1/4 resolution), then score the best pair at full resolution (overall and a 4x4 grid). This is "**best-match SSIM**": the scene is never exactly in the same animation phase, so frame-to-frame matching is by best candidate.
@@ -228,13 +228,13 @@ Exit status: 0 pass; 1 a forbidden outcome, an invariant violation or a timeout;
 * Therefore pixel equivalence is **one piece of evidence next to** structural counters (draws, passes, barriers, descriptor sets per frame unchanged), the validation layer and the self-checks of section 5. For the changes that do not touch what is recorded, those are the stronger evidence.
 * It needs the game running. It is a maintainer procedure, and reference frames of the game must never be committed (they are game imagery).
 
-*Sources: za-nvn: tools/verify/cmp_scenes.py (docstring); the maintainers' measurement logs (the raw logs are not part of this repository).*
+*Sources: the docstring of the maintainers' `cmp_scenes.py` (not published); the maintainers' measurement logs (the raw logs are not part of this repository).*
 
 ## 8. [Eden side + layer] Boot and gate procedure (maintainers, needs a game)
 
 A candidate build is gated with scripted boots on a private virtual display with a private profile and a throwaway copy of the test save. **Never run it in CI. Never run it against your own save or display.**
 
-**One boot.** Start the game with a fresh private profile and a warm shader cache (copied per run); wait for the title (recognised by an SSIM template); wait 8 s; press the confirm key; wait for the next scene (the **station** scene or the **in-game scene**, each recognised by an SSIM template) within 90-120 s; take a few screenshots. `tools/eden/boot_loop.py` is the loop driver: it runs N short boots and counts a boot as failed on a null jump ("Cannot execute instruction at unmapped address"), a watchdog firing, the process dying, or fewer than a minimum number of presents.
+**One boot.** Start the game with a fresh private profile and a warm shader cache (copied per run); wait for the title (recognised by an SSIM template); wait 8 s; press the confirm key; wait for the next scene (the **station** scene or the **in-game scene**, each recognised by an SSIM template) within 90-120 s; take a few screenshots. The maintainers' `boot_loop.py` (a rig script, not published) is the loop driver: it runs N short boots and counts a boot as failed on a null jump ("Cannot execute instruction at unmapped address"), a watchdog firing, the process dying, or fewer than a minimum number of presents.
 
 **Per-run pass criteria.** The scene template is reached; **0 panics** (log scanned for panic, abort, segfault, terminate); **0 watchdog dumps** (dump directory empty); the `Audio sink in use` line is present (no audio-startup stall); the intended GPU is used; the number of `<Error>` log lines equals the previous gate's (they are deterministic startup lines, not new problems); no host-pressure abort; the kernel log is free of `flip_done`, hung-task, `NVRM`/`Xid`, OOM and "blocked for more than" messages.
 
@@ -244,12 +244,12 @@ A candidate build is gated with scripted boots on a private virtual display with
 
 **What a clean gate does not say.** 15 boots cannot bound a rare failure: **the loading-card hang (about 1 in 18) is a game-side race that also happens in unmodified Eden** (see [performance.md](performance.md), section 7), and the separate boot race (estimated at 1-3 % **[inferred]**; never claimed to be 0) cannot be ruled out by a few boots either. Count hangs separately and do not attribute one to a change at n = 1. Short boots (about a minute) say nothing about endurance.
 
-*Sources: za-nvn: tools/eden/boot_loop.py (docstring); the maintainers' measurement logs (the raw logs are not part of this repository).*
+*Sources: the docstring of the maintainers' `boot_loop.py` (not published); the maintainers' measurement logs (the raw logs are not part of this repository).*
 
 ## 9. [both] Reproducing the measurements
 
 * **Without a game:** the pure tests (`ctest -L cpu`), the Python tests, the litmus test, the Dynarmic tests, `tools/check-release.sh`, and the synthetic **presentation test** (`<launcher> --pacing-test`, see [pacing.md](pacing.md), section 9) need none. The pacing test prints which pacing policy is best on *your* display and is the right first measurement on a new machine.
-* **Telemetry reports:** `<launcher> --telemetry` then `python3 tools/telemetry_report.py <file>`. The Python tests of the tool use synthetic CSVs generated by `tools/telemetry_synth.py` (the real CSVs of the notes are not in the repository).
+* **Telemetry reports:** `<launcher> --telemetry` then `python3 tools/telemetry_report.py <file>` (host tree, nvn-native). The Python tests of the tool use synthetic CSVs generated by `tools/telemetry_synth.py` (the real CSVs of the notes are not in the repository).
 * **The district benchmark (needs a game dump and a save):** the rig is a set of scripts around a scripted session. In outline: private Xvfb, private profile, reflink copy of the save per run, title -> Continue -> in-game scene, a marker that switches presents off (`NVNVK_BENCH_NOPRESENT=<file>`), an idle window and a walking window, counters from the layer's performance log and pacing CSV. A/B runs are **interleaved** (A B A B ...), n >= 5 per arm, with host guards (section 8); compare medians **and** ranges, and call something a gain only if it beats the run-to-run spread of its own baseline. The rig itself is not in the repository because it depends on the local game dump; [performance.md](performance.md), section 5, lists what it measures and why.
 * **Pixel comparisons, boot gates, the differential test:** as in sections 6-8, with your own dump.
 * **Telemetry and benchmark files you create are yours.** They stay local. If you attach one to a bug report, read its header first ([pacing.md](pacing.md), section 10).
@@ -258,7 +258,7 @@ A candidate build is gated with scripted boots on a private virtual display with
 
 1. **Synthetic only in the tree.** The ASTC golden files are `astcenc` encodings of a generated synthetic image (gradients, flat patches, a disc, a block of hash noise, a grey ramp, an alpha ramp: no game imagery), stored as `u32 width, height, block w, block h, srgb` + the compressed 16-byte blocks + the RGBA8 golden. `tools/gen_astc_vectors.sh` regenerates them (it builds an `astcenc`, which is a **test oracle only**; no `astcenc` code is in the tree). Texture-layout tables, TIC/TSC vectors and write-tracker scenarios are generated or hand-written.
 2. **A user's dump never goes into git.** Real texel dumps, shader dumps, traces, frames, screenshots, save data, keys and firmware stay on the user's disk. The real-texture test names its directory through `TEXTURE_REAL_DIR` and the shader-dump test through `NVNVK_TEST_SHADER_DUMPS`; both are skipped when the variable is unset.
-3. **No game identifiers in test data or test names** beyond what a game profile needs (see `za-nvn: docs/dev/game-profiles.md`). The profile's verification logic (title id, build id, expected instruction words) is tested with a **fake memory of synthetic words**, so CI needs no game (Eden-side test, see section 2.2).
+3. **No game identifiers in test data or test names** beyond what a game profile needs (see `nvn-native: docs/dev/game-profiles.md`; real game data lives only in the game pack of a game repository). The profile's verification logic (title id, build id, expected instruction words) is tested with a **fake memory of synthetic words**, so CI needs no game (Eden-side test, see section 2.2).
 4. **No personal paths, no absolute home paths, no network.** `tools/check-release.sh` scans the tree for game-derived data, keys, personal paths, ROM file names and size/type anomalies (usage: `tools/check-release.sh [--root DIR] [--base REV] [--strict] [--list-only] [--json]`; exit 0 = no FAIL, 1 = FAIL or, with `--strict`, WARN). Run it before every release and whenever you add data files; its allowlist file documents each exception.
 5. **Debug traces are local.** The layer's trace and dump switches write into a directory on your disk by explicit switch; never commit their output.
 
@@ -266,7 +266,7 @@ A candidate build is gated with scripted boots on a private virtual display with
 
 | Scope | Set | Contents | Needs a game? | Where it runs |
 |---|---|---|---|---|
-| layer | **Game-free CI set** | `ctest -L cpu` (`nvn_tests` + Python tests), `tools/check-release.sh`, a build of everything | no | CI and your machine |
+| layer | **Game-free CI set** | `ctest -L cpu` (`nvn_tests`; in a host build also the host's Python tests), `tools/check-release.sh`, a build of everything | no | CI and your machine |
 | layer | **Needs a Vulkan device, no game** | `ctest -L gpu` (`nvn_gpu_tests`, including the executor tests) | no | a machine with a GPU; skips without one |
 | Eden side | **Game-free** | game-profile and launcher tests (synthetic memory), `tools/run-dynarmic-tests.sh` | no | CI and your machine |
 | Eden side | **Needs CPU features, no game** | `nvn_jit_litmus` (x86-64, >= 4 CPUs; label `slow;jit`) | no | a dedicated machine |

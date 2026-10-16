@@ -63,5 +63,5 @@ the adapter, update the asserted numbers and record the sync in `CHANGELOG.md`. 
 [docs/building.md](../../docs/building.md#7-updating-the-vendored-recompiler).
 
 The vendored copy is used only by `NVNVK_SHADER_RECOMPILER_PROVIDER=vendored` (the default of a standalone build). A host program that
-already builds Eden's own recompiler (such as the Eden fork za-nvn) uses provider `host` and this directory is not compiled; the recompiler
+already builds Eden's own recompiler (such as the Eden fork nvn-native) uses provider `host` and this directory is not compiled; the recompiler
 must exist exactly once per program.

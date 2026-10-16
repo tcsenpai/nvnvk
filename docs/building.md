@@ -139,7 +139,7 @@ What the parent has to provide, with `NVNVK_FETCH_DEPS=OFF` (the default as a su
   `fmt::fmt`, Threads, and the Vulkan loader library; Catch2 3 only when the parent builds the tests;
 - with provider `host`: a target named by `NVNVK_RECOMPILER_TARGET` (default `shader_recompiler`) that builds **Eden's** (or yuzu's)
   `src/shader_recompiler`, defined by the end of the configure step (CMake checks it then). The library compiles against that target's
-  headers, so the recompiler's layout must match the canary of section 7. za-nvn does exactly this;
+  headers, so the recompiler's layout must match the canary of section 7. nvn-native does exactly this;
 - with provider `vendored` inside a parent: do not. CMake refuses it when a target named `common` or `shader_recompiler` exists, because the
   recompiler must be defined **exactly once per program** (two copies of `Shader::` violate the one-definition rule, and the stand-in headers
   in `src/compat/shim/common/` would shadow the parent's own `common/*.h`). A parent without a recompiler may use `vendored` with

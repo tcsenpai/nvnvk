@@ -5,8 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Licensing
 
-This page is about the licence of the library and of the files in this repository. The combined work with the Eden fork za-nvn is
-described in the za-nvn repository (`za-nvn: docs/dev/licensing.md`).
+This page is about the licence of the library and of the files in this repository. The combined work with the reference host nvn-native
+(an Eden fork) is described in the nvn-native repository (`nvn-native: docs/dev/licensing.md`).
 
 ## The library
 

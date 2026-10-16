@@ -6,12 +6,12 @@
 # Defines the target `nvnvk_shader_recompiler` (static library) and sets NVNVK_RECOMPILER_TARGET to it.
 #
 # This provider defines Shader::* once, inside the nvnvk build. It must NOT be combined with a program that builds Eden's own
-# shader_recompiler (za-nvn uses provider `host`): two copies would violate the one-definition rule.
+# shader_recompiler (nvn-native uses provider `host`): two copies would violate the one-definition rule.
 
 if (TARGET common OR TARGET shader_recompiler)
     message(FATAL_ERROR
         "nvnvk: NVNVK_SHADER_RECOMPILER_PROVIDER=vendored cannot be used inside a program that has its own `common` or "
-        "`shader_recompiler` target (Eden / za-nvn): the compat headers would shadow its common/*.h and two copies of Shader:: would "
+        "`shader_recompiler` target (Eden / nvn-native): the compat headers would shadow its common/*.h and two copies of Shader:: would "
         "violate the one-definition rule. Use -DNVNVK_SHADER_RECOMPILER_PROVIDER=host.")
 endif()
 

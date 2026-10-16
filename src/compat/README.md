@@ -13,7 +13,7 @@ headers. There are two ways to build it (`NVNVK_SHADER_RECOMPILER_PROVIDER`, see
   `container/unordered_map.h`, `container/unordered_set.h`), all unmodified. The four other `common/` headers the recompiler includes are
   **not** copied: `shim/common/{common_types,logging,assert,settings}.h` here stand in for them, with `shim/` in front of the snapshot on the
   include path.
-* **`host`** (the embedding program is an Eden fork, for example za-nvn): the host already builds `shader_recompiler` with its own `common/`.
+* **`host`** (the embedding program is an Eden fork, for example nvn-native): the host already builds `shader_recompiler` with its own `common/`.
   Nothing in this directory is used.
 
 Rules (rule 1 is enforced by CMake, the others are review rules):

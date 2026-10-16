@@ -9,7 +9,7 @@ This page explains how the shaders a game hands to the NVN API become Vulkan sha
 
 It is written for developers. Players only need to know that the first run compiles shaders (see [First run and cold-cache stutter](#8-first-run-and-cold-cache-stutter)) and that the shader cache lives in a directory they can delete at any time.
 
-Related pages: [architecture](architecture.md), [the NVN layer](nvn-layer.md), [texture backing](texture-backing.md), game profiles (za-nvn: `docs/dev/game-profiles.md`), [performance](performance.md), [testing](testing.md).
+Related pages: [architecture](architecture.md), [the NVN layer](nvn-layer.md), [texture backing](texture-backing.md), game profiles (nvn-native: `docs/dev/game-profiles.md`), [performance](performance.md), [testing](testing.md).
 
 **How to read the evidence tags.** **[measured]** means a number from our own measurement records, taken on one machine (RTX 4060 Laptop GPU, NVIDIA driver 595.x, AMD Zen 5 CPU, Fedora 44) with the conditions given. **[inferred]** means we reasoned it from code or from the structure of data, but did not prove it. **[unverified]** means we believe it but have not checked it. Other GPUs and drivers are untested.
 

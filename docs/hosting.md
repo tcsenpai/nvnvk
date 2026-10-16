@@ -10,8 +10,9 @@ hands every intercepted NVN call to the library. This page is the guide for writ
 thread contract, what a hook layer has to provide, the CMake integration, and a checklist for bringing up another game.
 
 Everything below is read from the public headers in `include/nvnvk/` (`nvnvk.h`, `host.h`, `config.h`, `call_context.h`, `catalog.h`,
-`guest_memory.h`, `timeline.h`, `log.h`, `types.h`, `diag/*`). The reference host is za-nvn, an Eden fork with a JIT hook layer; its glue is
-`za-nvn: src/video_core/nvn_glue/nvn_native.cpp`. How a host starts and stops the library is in [architecture.md](architecture.md#6-start-up-and-shutdown).
+`guest_memory.h`, `timeline.h`, `log.h`, `types.h`, `diag/*`). The reference host is nvn-native, an Eden fork with a JIT hook layer; its glue is
+`nvn-native: src/video_core/nvn_glue/nvn_native.cpp`. Game-specific data (verified hook sites, patches) is not part of that host either: it
+comes from game packs in per-game repositories built on nvn-native, for example za-nvn. How a host starts and stops the library is in [architecture.md](architecture.md#6-start-up-and-shutdown).
 
 Labels: **[header]** = stated by the public headers; **[code]** = read from the library or the reference host source; **[inferred]** = derived
 from either, not run.
@@ -104,7 +105,7 @@ host-contiguous for every pool (see 3.3), and the observer that calls `OnHostWri
 The guest does not link to NVN functions. It imports one loader, `nvnBootstrapLoader`, fetches `nvnDeviceGetProcAddress` through it and asks
 for every other function by name. A hook layer therefore has to:
 
-1. intercept the guest's call of `nvnBootstrapLoader` (in za-nvn: a patched import stub that runs a host call; Dynarmic has no external
+1. intercept the guest's call of `nvnBootstrapLoader` (in nvn-native: a patched import stub that runs a host call; Dynarmic has no external
    dispatcher, so the hook is an `svc` in guest code) and return a **thunk** for the requested name: a guest address that, when called, runs
    the host function for that name;
 2. make `nvnDeviceGetProcAddress` a thunk too, and **replace its handler** with `NvnVk::SetApiHandler(NvnApi::nvnDeviceGetProcAddress, handler)`
@@ -114,8 +115,8 @@ for every other function by name. A hook layer therefore has to:
    name that is not in the catalogue gets a thunk that runs `NvnVk::CallUncataloged(name, ctx, info)`: it is counted, logged once and
    returns 0.
 
-In za-nvn this is `HandleBootstrap`, `GetProcAddressHandler`, `GetOrCreateThunk` and `HandleCall` in `nvn_native.cpp`; verifying that a hook
-armed at the right guest instruction is the job of the *game profile* (`game_profile*`), not of the library.
+In nvn-native this is `HandleBootstrap`, `GetProcAddressHandler`, `GetOrCreateThunk` and `HandleCall` in `nvn_native.cpp`; verifying that a hook
+armed at the right guest instruction is the job of the host's *game profile* code (`game_profile*`, fed by the game pack), not of the library.
 
 ### 3.2 Reading arguments: AAPCS64 through `CallContext` and `CallInfo`
 
@@ -142,7 +143,7 @@ pools are imported into Vulkan** (`VK_EXT_external_memory_host`), zero copy. Con
 
 - the pointer and size of a pool must be multiples of the device's `minImportedHostPointerAlignment` (4096 on the tested GPU); otherwise the
   pool is mirrored (device-local buffer plus a host staging copy: correct but slower), see [nvn-layer.md](nvn-layer.md#63-optional-extensions-and-features-what-happens-without-them);
-- an emulator whose guest-contiguous ranges are not host-contiguous in its page table needs a second answer: za-nvn falls back to its fastmem
+- an emulator whose guest-contiguous ranges are not host-contiguous in its page table needs a second answer: nvn-native falls back to its fastmem
   arena (guest address `v` at `arena + v`, contiguous by construction), which is also the mapping the write tracker protects;
 - optional overrides: `GetWatchWords` (a page-granular write-barrier word of the host's page table; default unsupported), `BackingRuns`
   (runs of the physical backing, so that two guest ranges that alias the same memory are detected; default unknown, which disables alias
@@ -179,7 +180,7 @@ must push them **[header]**:
 - `NvnVk::OnRemap(vaddr, size, kind, backing_host_addr)` when a guest range is mapped, unmapped or changes permissions (`RemapKind::Unmapped`,
   `MappedReadWrite`, `MappedOther`); `backing_host_addr` is the new host address of the first byte, 0 when unmapped.
 
-In za-nvn a `Core::Memory::HostMemoryObserver` adapter forwards both. Without it, textures that the game loads through HLE reads show stale
+In nvn-native a `Core::Memory::HostMemoryObserver` adapter forwards both. Without it, textures that the game loads through HLE reads show stale
 content. The library's `SIGSEGV` handler is installed when the first memory range is tracked (not at `Initialize`) and chains faults it
 does not own to the handler that was installed before it **[code: texture/write_tracker.cpp]**: create the JIT (and its handler) before the first NVN pool is created.
 
@@ -231,7 +232,7 @@ Options **[code]** (all of them, with their defaults standalone and as a subdire
 | `NVNVK_RECOMPILER_TARGET` | `shader_recompiler` | name of the host's recompiler target (provider `host`) |
 | `NVNVK_FETCH_DEPS` | ON standalone, OFF as a subdirectory | fetch the pinned third-party sources; OFF = the parent's targets and system packages |
 | `NVNVK_VMA_IMPLEMENTATION` | ON when top-level, else OFF | compile the VulkanMemoryAllocator implementation unit (`nvn_vk_vma.cpp`) into the library |
-| `NVNVK_BUILD_TESTS` | ON when top-level, else OFF | the Catch2 tests; a host may add `tests/` itself, as za-nvn does from its own `CMakeLists.txt` |
+| `NVNVK_BUILD_TESTS` | ON when top-level, else OFF | the Catch2 tests; a host may add `tests/` itself, as nvn-native does from its own `src/tests/CMakeLists.txt` |
 | `NVNVK_BUILD_BENCHMARKS` | OFF | micro-benchmarks |
 | `NVNVK_DIAG_ONLY` | OFF | define only `nvnvk_diag` |
 
@@ -264,7 +265,7 @@ Rules that must hold **[code, inferred where noted]**:
 
 **Environment variables.** The library reads `NVNVK_*` developer switches ([dev-switches.md](dev-switches.md)). Earlier versions read
 `EDEN_NVN_*` and `EDEN_HITCH*` names; they are gone. A host whose users or scripts still use the old names has to map them (`EDEN_NVN_<X>`
-to `NVNVK_<X>`, `EDEN_HITCH[_MS]` to `NVNVK_HITCH[_MS]`) before `Initialize`; za-nvn does this on its side.
+to `NVNVK_<X>`, `EDEN_HITCH[_MS]` to `NVNVK_HITCH[_MS]`) before `Initialize`; the launcher of nvn-native sets the `NVNVK_*` names directly.
 
 ## 5. Checklist for a new game
 
@@ -275,7 +276,7 @@ an implementation that was never called is still untested).
 
 1. **Find and verify the loader hook.** Locate the guest's `nvnBootstrapLoader` import (it is an imported symbol, so it can be found
    generically) and verify the instruction words at the patch site *before* arming anything; a hook that fires on the wrong build can corrupt
-   the guest. In za-nvn this is the game profile (`za-nvn: docs/dev/game-profiles.md`).
+   the guest. In nvn-native this is the game profile (`nvn-native: docs/dev/game-profiles.md`), which a game repository ships in its game pack (`nvn-native: docs/dev/game-packs.md`).
 2. **Check the NVN build.** The catalogue is NVN 53.105 reconstructed from public headers; `nvnDeviceGetInteger` answers retail-Switch
    constants and API version 53.105. A game that links another NVN build may use other struct sizes: the library never reads or writes the
    body of an NVN object (all state is in host tables keyed by the guest address), and the canary mode (`NVNVK_CANARY=1`) reports guest writes
@@ -289,8 +290,9 @@ an implementation that was never called is still untested).
    textures) are a baseline, not a guarantee for another game.
 5. **Pacing.** Check that the game's present interval and the host's present policy produce what you expect ([pacing.md](pacing.md)); the
    first seconds of boot are paced to a 30 fps grid by default (`NVNVK_BOOT_PACE_MS`), a measure that was needed for one title.
-6. **Per-game behaviour stays in the host.** Patches, hooks at game offsets, frame-rate options: none belongs in the library.
+6. **Per-game behaviour stays out of the library.** Patches, hooks at game offsets, frame-rate options: none belongs in the library; with
+   nvn-native they belong in the game's own repository (its game pack), not in the host either.
 
 ---
 
-*Sources: include/nvnvk/{nvnvk,host,config,call_context,catalog,guest_memory,timeline}.h; CMakeLists.txt; cmake/NvnvkVendoredRecompiler.cmake; cmake/NvnvkDeps.cmake; src/compat/README.md; nvnvk.cpp (Initialize, Call, SetApiHandler); za-nvn: src/video_core/nvn_glue/nvn_native.cpp, nvn_hooks.h; za-nvn: src/core/arm/host_hooks/host_hooks.h (HostHookCall)*
+*Sources: include/nvnvk/{nvnvk,host,config,call_context,catalog,guest_memory,timeline}.h; CMakeLists.txt; cmake/NvnvkVendoredRecompiler.cmake; cmake/NvnvkDeps.cmake; src/compat/README.md; nvnvk.cpp (Initialize, Call, SetApiHandler); nvn-native: src/video_core/nvn_glue/nvn_native.cpp, nvn_hooks.h; nvn-native: src/core/arm/host_hooks/host_hooks.h (HostHookCall); nvn-native: src/yuzu_cmd/launcher/launcher.cpp, layer_env.cpp*

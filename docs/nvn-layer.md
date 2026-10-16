@@ -5,11 +5,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # The NVN layer: how the NVN API is represented and implemented
 
-> This page is about the NVN layer library. It refers to the hook mechanism, which is the host's business (in the reference host, the `za-nvn` Eden fork: `za-nvn: docs/dev/jit-hooks.md`); what a host must provide is in [hosting.md](hosting.md).
+> This page is about the NVN layer library. It refers to the hook mechanism, which is the host's business (in the reference host, the `nvn-native` Eden fork: `nvn-native: docs/dev/jit-hooks.md`); what a host must provide is in [hosting.md](hosting.md).
 
 NVN is the low-level graphics API of the Nintendo Switch. The game calls it directly. This page describes how we represent that API in C++, how a guest call arrives at a host function, how the NVN objects are modelled on Vulkan, what is implemented and what is not, **which Vulkan features and extensions the layer needs and what happens when one is missing**, and how problems are reported.
 
-Other pages: the big picture is in [architecture.md](architecture.md); how the hook mechanism works is in the host's documentation (`za-nvn: docs/dev/jit-hooks.md`); shaders in [shader-translation.md](shader-translation.md); textures in [texture-backing.md](texture-backing.md); presentation in [pacing.md](pacing.md). Game-specific details live in the host's *game profile* (`za-nvn: docs/dev/game-profiles.md`). This page is generic: it contains no game offsets, no shader hashes, and no game data.
+Other pages: the big picture is in [architecture.md](architecture.md); how the hook mechanism works is in the host's documentation (`nvn-native: docs/dev/jit-hooks.md`); shaders in [shader-translation.md](shader-translation.md); textures in [texture-backing.md](texture-backing.md); presentation in [pacing.md](pacing.md). Game-specific details live in a *game profile* (the mechanism: `nvn-native: docs/dev/game-profiles.md`), shipped in the game pack of a per-game repository. This page is generic: it contains no game offsets, no shader hashes, and no game data.
 
 Labels: **[measured]** = observed in a run described in the sources; **[inferred]** = derived from code, a model or an argument; **[unverified]** = not checked at all. Measured numbers come from one machine (RTX 4060 Laptop GPU, NVIDIA driver 595.x, AMD Zen 5, Fedora 44, mostly on a headless X server with a benchmark mode that does not really present); other GPUs are untested.
 
@@ -70,7 +70,7 @@ For `UNKNOWN_SIG` names, the default dispatcher handler logs registers `x0..x7` 
 
 ### How the guest gets function pointers
 
-The guest does not link to NVN functions. It imports one loader, `nvnBootstrapLoader`, and uses it to fetch `nvnDeviceGetProcAddress`, then asks for every other NVN function by name. We hook the guest's stub for that import and hand out **thunks**: guest addresses that hold an `svc` instruction. Calling one runs a host function. The details, including the trace mode that records instead of replacing, are in za-nvn: `docs/dev/jit-hooks.md`.
+The guest does not link to NVN functions. It imports one loader, `nvnBootstrapLoader`, and uses it to fetch `nvnDeviceGetProcAddress`, then asks for every other NVN function by name. We hook the guest's stub for that import and hand out **thunks**: guest addresses that hold an `svc` instruction. Calling one runs a host function. The details, including the trace mode that records instead of replacing, are in nvn-native: `docs/dev/jit-hooks.md`.
 
 For this page, the facts that matter:
 
@@ -105,7 +105,7 @@ guest blr thunk  ->  svc  ->  HostHooks::RunSvc  ->  HandleCall(NameThunk)      
 
 A trailing `// @note: text` comment on a definition line is copied into the generator's status table.
 
-*Sources: src/catalog/nvn_dispatch.{h,cpp}; nvnvk.cpp (Call, RegisterNvnVkHandlers); za-nvn: src/video_core/nvn_glue/nvn_native.cpp (HandleCall, GetOrCreateThunk); src/nvn_vk_register.inc; tools/gen_nvn_vk_api.py*
+*Sources: src/catalog/nvn_dispatch.{h,cpp}; nvnvk.cpp (Call, RegisterNvnVkHandlers); nvn-native: src/video_core/nvn_glue/nvn_native.cpp (HandleCall, GetOrCreateThunk); src/nvn_vk_register.inc; tools/gen_nvn_vk_api.py*
 
 ## 3. The object model
 
@@ -177,7 +177,7 @@ The table below is `kGuestTypes` in `nvn_vk_real_sizes.h`. `extent` is the highe
 | `NVNsamplerBuilder` | 0x60 | 0x30 | | `NVNvertexAttribState` | 0x4 | 0x4 |
 | `NVNtexturePool` | 0x20 | 0x20 | | `NVNvertexStreamState` | 0x8 | 0x8 |
 
-Caveats **[inferred]**: the extents were measured against the build of the one supported game. A different game, or a different SDK version, may differ. The extents are only used by the debug canary and these docs; the layer's correctness does not depend on the numbers because it never touches the bodies.
+Caveats **[inferred]**: the extents were measured against the build of the one game that has been run on the layer. A different game, or a different SDK version, may differ. The extents are only used by the debug canary and these docs; the layer's correctness does not depend on the numbers because it never touches the bodies.
 
 **Canary mode** (`NVNVK_CANARY=1`): at creation (`SetDefaults` or `Initialize`) the first `extent` bytes of the guest struct are filled with a recognisable pattern; every later NVN call that receives the struct verifies it. A difference is reported once per (type, function) as `CANARY: guest code modified the body of NVNxxx at ... (+a..+b)`: the game poked a field, copied or memset the struct, or is corrupting memory. A summary is logged at shutdown. Costs nothing when off.
 
@@ -331,23 +331,23 @@ Each device that passes the checks of [section 6.1](#61-what-is-needed-to-create
 | device name contains the requested name (case-insensitive) | +100 000 |
 | device has the requested index | +200 000 |
 
-The request comes from `Config::preferred_device_index` / `preferred_device_name` (the za-nvn host fills the index from Eden's `vulkan_device` setting) and can be overridden by **`NVNVK_DEVICE=<index|name substring>`** (all digits means an index, anything else a name). If the requested index cannot be used, the layer warns `requested Vulkan device index N is not usable (missing/too old/features); using M instead` and carries on with the best-scoring device. Every candidate is logged with its score (`candidate device N <name> (score S)`), followed by `using device N: <name> (vendor ..., Vulkan x.y.z)`.
+The request comes from `Config::preferred_device_index` / `preferred_device_name` (the nvn-native host fills the index from Eden's `vulkan_device` setting) and can be overridden by **`NVNVK_DEVICE=<index|name substring>`** (all digits means an index, anything else a name). If the requested index cannot be used, the layer warns `requested Vulkan device index N is not usable (missing/too old/features); using M instead` and carries on with the best-scoring device. Every candidate is logged with its score (`candidate device N <name> (score S)`), followed by `using device N: <name> (vendor ..., Vulkan x.y.z)`.
 
 **Hybrid graphics.** At `nvnWindowInitialize` the layer checks that the graphics queue family can present to the surface. If it cannot (a display driven by another GPU), it logs an error that names the way out (`NVNVK_DEVICE`, or the vulkan_device setting) and fails the window. On the tested hybrid laptop (NVIDIA renders, AMD drives the panel) the NVIDIA WSI presents across devices itself, so the check passes **[measured]**. A true PRIME topology that triggers the error is **[unverified]**.
 
 Eden's own renderer also creates a Vulkan device (without a window) while the layer owns presentation. Its requirements are Eden's own, and whether they are stricter than the list above is **[unverified]**.
 
-*Sources: src/nvn_vk_context.cpp (device sort, PickPhysicalDevice); include/nvnvk/config.h; za-nvn: src/video_core/nvn_glue/nvn_native.cpp (MakeConfig); src/nvn_vk_window.cpp (nvnWindowInitialize surface-support check)*
+*Sources: src/nvn_vk_context.cpp (device sort, PickPhysicalDevice); include/nvnvk/config.h; nvn-native: src/video_core/nvn_glue/nvn_native.cpp (MakeConfig); src/nvn_vk_window.cpp (nvnWindowInitialize surface-support check)*
 
 ## 8. How problems are reported
 
 | Mechanism | What it tells you | How to see it |
 |---|---|---|
-| **Log sink** | Every layer message goes to `Host::Log(level, line)` (levels trace/debug/info/warning/error, any thread); the za-nvn host writes it to Eden's log under the `Render_Vulkan` category, prefixed `nvn_vk:`. Error lines are **rate limited to 20 per second** over all categories (the rest are only counted), because a flood of identical errors on the replay thread would cost more than the draws. | the host's log; the report file |
+| **Log sink** | Every layer message goes to `Host::Log(level, line)` (levels trace/debug/info/warning/error, any thread); the nvn-native host writes it to Eden's log under the `Render_Vulkan` category, prefixed `nvn_vk:`. Error lines are **rate limited to 20 per second** over all categories (the rest are only counted), because a flood of identical errors on the replay thread would cost more than the draws. | the host's log; the report file |
 | **Not-implemented counter** | functions and sub-features that were hit, in order of first call, with counts | periodic log line (`... N not-implemented calls (M new)`), final report |
 | **Problems log** (`nvn_vk_problems`) | resource problems of draws and dispatches as small records, de-duplicated by (program, stage, kind, binding): a uniform buffer bound smaller than the shader declares, a uniform buffer with nothing bound, a texture slot with a handle that names no live texture, a texture whose dimensionality differs from what the shader samples, a storage buffer or image with nothing bound, a full descriptor ring. Kinds that cannot change the picture (a buffer smaller than the declared 64 KiB, a statically provable over-read, a zero handle) are counters only; the others log once per key at error level. | log, report file "feature usage" section |
 | **Stall watchdog** (`nvn_vk_watchdog`) | On by default. A thread watches the present counter; when no frame was presented for the threshold (default 8 s; at least 90 s before the first present, for boot and shader warm-up) it writes **one** full diagnosis per stall episode to the log and to `<dir>/watchdog_<pid>_<n>.txt`: the last 64 NVN calls of every guest core (name, first four arguments, guest link register, age, still-running flag), the backend's blocking waits, every host thread's name, kernel state and backtrace, every guest thread through a provider the emulator registers, and Vulkan state (timeline value against the expected one, pending submits, deferred destruction, swapchain, descriptor ring, shader manager, texture backing, write tracker). Also triggered by a trigger file and by a guest `nn::diag::detail::Abort`. Hot-path cost: two relaxed stores and one clock read per NVN call. | `NVNVK_WATCHDOG=0` off, `=<seconds>` threshold, `NVNVK_WATCHDOG_DIR`, `NVNVK_WATCHDOG_TRIGGER=<file>`, `NVNVK_WATCHDOG_GDB=1`; see also [pacing.md](pacing.md#11-the-watchdog) |
-| **Guest abort hook** | not part of the library: a host that can hook the SDK's abort function (za-nvn does, from its game profile, in Observe mode) logs the `nn::Result` (module and description) and calls `NvnVk::WriteReports` and `NvnVk::DumpDiagnosis` | log (`nn::diag::detail::Abort(...)`) |
+| **Guest abort hook** | not part of the library: a host that can hook the SDK's abort function (nvn-native does, at a site its game profile verifies, in Observe mode) logs the `nn::Result` (module and description) and calls `NvnVk::WriteReports` and `NvnVk::DumpDiagnosis` | log (`nn::diag::detail::Abort(...)`) |
 | **Canary** | game code modified the body of an NVN struct ([section 4](#4-memory-layout-of-guest-visible-structs)) | `NVNVK_CANARY=1` |
 | **Resource summary** | one line every 30 s: process memory, file descriptors, threads, Vulkan memory, object table sizes with create/destroy counts, queues, ring wraps, shader manager and texture backing sizes. Meant for leak and growth tracking. | log line `NVN native: resources: ...` |
 | **Report and summary files** | a periodic report (draw, pass and barrier counts, per-frame replay/submit/GPU times, pass-end reasons, texture backing and shader manager statistics) and a run summary kept in the cache directory (`last_run_summary.txt`, the previous run is rotated to `previous_run_summary.txt`) | `NVNVK_NATIVE_REPORT=<file>`, `NVNVK_SUMMARY=0` to disable the summary |
@@ -355,7 +355,7 @@ Eden's own renderer also creates a Vulkan device (without a window) while the la
 
 Validation status of the shipped code **[measured]**: the standard Khronos validation layer and its synchronization validation reported **0 errors and 0 warnings** over about 100-second runs of the open district in the final integrated build (short runs; not a soak). The texture content audit (`NVNVK_TEX_AUDIT=1`) found 0 stale textures in 87 400 checks, and the descriptor-set memo self-check (`NVNVK_DESC_VERIFY=1`) 0 mismatches in 1.4 million checks. How to run these is in [testing.md](testing.md).
 
-*Sources: src/nvn_vk_log.{h,cpp}; src/nvn_vk_problems.h; src/nvn_vk_watchdog.{h,cpp}; src/nvn_vk_canary.h; nvnvk.cpp (StatsLoop, WriteReports, summary files); za-nvn: src/video_core/nvn_glue/nvn_native.cpp (abort hook)*
+*Sources: src/nvn_vk_log.{h,cpp}; src/nvn_vk_problems.h; src/nvn_vk_watchdog.{h,cpp}; src/nvn_vk_canary.h; nvnvk.cpp (StatsLoop, WriteReports, summary files); nvn-native: src/video_core/nvn_glue/nvn_native.cpp (abort hook)*
 
 ## 9. NVN semantics worth knowing
 

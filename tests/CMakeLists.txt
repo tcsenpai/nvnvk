@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Tests of nvnvk. Added by nvnvk's own CMakeLists.txt (NVNVK_BUILD_TESTS, standalone) or by the host (za-nvn: src/tests/CMakeLists.txt, YUZU_TESTS); they only depend on the library sources, Catch2, fmt, nvnvk_diag and the shader recompiler target
+# Tests of nvnvk. Added by nvnvk's own CMakeLists.txt (NVNVK_BUILD_TESTS, standalone) or by the host (nvn-native: src/tests/CMakeLists.txt, YUZU_TESTS); they only depend on the library sources, Catch2, fmt, nvnvk_diag and the shader recompiler target
 # (NVNVK_RECOMPILER_TARGET).
 #
 #   nvn_tests      pure/synthetic tests: no Vulkan device, no game data, no network, deterministic. ctest label "cpu". Includes the

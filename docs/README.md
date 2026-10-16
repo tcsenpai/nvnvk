@@ -33,13 +33,18 @@ encodings, constant-buffer conventions, queue/sync/event and present semantics),
 ## Conventions of these pages
 
 - Claims are labelled **[measured]** (observed, with conditions), **[inferred]** (derived, not observed) or **[unverified]** (not checked).
-  Every measured number comes from **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version) unless said otherwise.
+  Every measured number comes from **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version) unless said otherwise. Every number
+  that needs a game (a scene, a boot, a play session) was measured with the za-nvn game executable (a game repository) on nvn-native, see
+  [performance.md](performance.md#0-read-this-first).
 - A trailing italic line `*Sources: ...*` names the files of this repository the statements were checked against; an entry written
-  `za-nvn: <path>` is a file of the reference host (the Eden fork za-nvn), which is a different repository. Where a measured number
+  `nvn-native: <path>` is a file of the reference host nvn-native (the generic Eden fork), which is a different repository, and an entry
+  written `za-nvn: <path>` is a file of the za-nvn game repository, an example game repository built on nvn-native. Where a measured number
   comes from a run, the line says that the raw logs of the maintainers are not part of this repository.
-- The pages describe the library **and** the host it was written inside (the Eden fork `za-nvn`), because the two were developed together.
-  Which part is which is said in [architecture.md](architecture.md#9-where-is-the-code). The documentation of the host (user guide,
-  launcher, game profiles, JIT hooks) lives in the za-nvn repository under `docs/`.
+- The pages describe the library **and** the host it runs in, because the two were developed together: nvnvk was written inside the Eden
+  fork za-nvn and later cut out of it; the generic host part of that fork is now nvn-native, and the game-specific parts live in game
+  repositories (see the [README](../README.md)). Which part is which is said in [architecture.md](architecture.md#9-where-is-the-code). The
+  documentation of the host (user guide, launcher, game profiles and game packs, JIT hooks) lives in the nvn-native repository under
+  `docs/`; what is specific to one game (verified hook sites, the frame-rate patch, its measurements) lives in that game's repository.
 
 ## Other files
 

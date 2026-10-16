@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Architecture: the whole picture
 
-> This repository is the NVN layer library, but this page describes the whole system it runs in: the pieces that live in the host program (here: the `za-nvn` Eden fork: JIT hook glue, launcher, game profiles) are described briefly and named as `za-nvn: <path>`; they are documented in the za-nvn tree (`docs/dev/`), not here. The library never sees Eden's types: everything it needs comes through `NvnVk::Host`, see [hosting.md](hosting.md).
+> This repository is the NVN layer library, but this page describes the whole system it runs in: the pieces that live in the host program (here: the reference host `nvn-native`, a generic Eden fork: JIT hook glue, launcher, game profiles and game packs) are described briefly and named as `nvn-native: <path>`; they are documented in the nvn-native tree (`docs/dev/`), not here. What is specific to one game (verified hook sites, a frame-rate patch) lives in a per-game repository built on nvn-native, for example za-nvn. The library never sees Eden's types: everything it needs comes through `NvnVk::Host`, see [hosting.md](hosting.md).
 
 This page is the map for a new contributor. It explains what runs where, how an NVN call from the game becomes Vulkan work, which threads exist, what happens during one frame, and where each piece of code lives. Details are in the pages it links to.
 
@@ -15,18 +15,18 @@ Contents: [1. The idea in one paragraph](#1-the-idea-in-one-paragraph) · [2. Di
 
 ## 1. The idea in one paragraph
 
-The Switch game draws with **NVN**, Nintendo's own low-level graphics API. Eden normally emulates the Switch GPU at the level of the hardware command stream (Maxwell registers). For the one supported game we go a level higher: Eden's **Dynarmic JIT** still runs the game's AArch64 code, but we **intercept the game's NVN calls** and implement them directly on **Vulkan** (dynamic rendering, shader objects, extended dynamic state 3, descriptor buffers). Eden's kernel, services, audio and input are used unchanged. Shaders are translated with Eden's own Maxwell shader recompiler (SASS to SPIR-V). The game keeps writing textures into memory pools with plain CPU stores; a **write tracker** notices those writes so that textures are re-uploaded (block-linear de-swizzled on the GPU, ASTC decoded on the GPU if the device cannot) only when the game changed them.
+The Switch game draws with **NVN**, Nintendo's own low-level graphics API. Eden normally emulates the Switch GPU at the level of the hardware command stream (Maxwell registers). For a game whose hook sites are verified (by its game profile, or by locating its `nvnBootstrapLoader` import) we go a level higher: Eden's **Dynarmic JIT** still runs the game's AArch64 code, but we **intercept the game's NVN calls** and implement them directly on **Vulkan** (dynamic rendering, shader objects, extended dynamic state 3, descriptor buffers). Eden's kernel, services, audio and input are used unchanged. Shaders are translated with Eden's own Maxwell shader recompiler (SASS to SPIR-V). The game keeps writing textures into memory pools with plain CPU stores; a **write tracker** notices those writes so that textures are re-uploaded (block-linear de-swizzled on the GPU, ASTC decoded on the GPU if the device cannot) only when the game changed them.
 
 ## 2. Diagram
 
 ```mermaid
 flowchart TB
-    subgraph EDEN["Eden core (za-nvn)"]
+    subgraph EDEN["Eden core (nvn-native)"]
         K["HLE kernel, services, audio, input"]
         JIT["Dynarmic JIT<br/>guest AArch64 -> x86-64<br/>one Jit per emulated core"]
     end
 
-    subgraph HOOK["Hook layer (za-nvn)"]
+    subgraph HOOK["Hook layer (nvn-native)"]
         SVC["svc-stub page + patched PLT stub<br/>(instruction-cache invalidated)"]
         HH["HostHooks registry<br/>Handle / Observe / thunks"]
         OBS["Host-memory observer<br/>OnHostWrite / OnRemap"]
@@ -69,7 +69,7 @@ Plain-text version (the same thing):
  game (AArch64)  --runs on-->  Dynarmic JIT (one Jit per emulated core: CPUCore_0..3)
       |  calls an NVN function pointer = a "thunk": a guest address that holds `svc #0x1xxx`
       v
- host-call SVC  -->  HostHooks::RunSvc  -->  NvnVk::Call(api, ctx, info)       (host: za-nvn core/arm + video_core/nvn_glue; library: this repository)
+ host-call SVC  -->  HostHooks::RunSvc  -->  NvnVk::Call(api, ctx, info)       (host: nvn-native core/arm + video_core/nvn_glue; library: this repository)
       v
  NvnVk::Api::nvnXxx(...)      objects keyed by GUEST ADDRESS (ObjectTable / StructTable)
       |  nvnCommandBuffer*: append a Command to a host vector      (on the guest thread, no Vulkan)
@@ -86,7 +86,7 @@ Plain-text version (the same thing):
                                                           (mprotect + SIGSEGV on the fastmem arena; HLE writes via the host-memory observer)
 ```
 
-*Sources: za-nvn: src/video_core/nvn_glue/nvn_native.cpp (header comment, InstallNative); za-nvn: src/core/arm/host_hooks/host_hooks.h; nvnvk.cpp (Call); src/nvn_vk_executor.h; src/api/nvn_vk_api_device.cpp (nvnQueueSubmitCommands); counts from [nvn-layer.md](nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)*
+*Sources: nvn-native: src/video_core/nvn_glue/nvn_native.cpp (header comment, InstallNative); nvn-native: src/core/arm/host_hooks/host_hooks.h; nvnvk.cpp (Call); src/nvn_vk_executor.h; src/api/nvn_vk_api_device.cpp (nvnQueueSubmitCommands); counts from [nvn-layer.md](nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)*
 
 ## 3. The layers, bottom to top
 
@@ -94,11 +94,11 @@ Plain-text version (the same thing):
 
 Eden provides the emulated Switch: the HLE kernel and services, audio, input, and the **Dynarmic** JIT that translates guest AArch64 basic blocks to x86-64. Guest threads run on **fibers**; four emulated cores exist, each with its own host thread (`CPUCore_0..3`) and its own `Jit` and code cache. In native mode Eden's own Maxwell GPU renderer stays alive but headless (it does not own a surface or swapchain); the layer owns the window's presentation.
 
-We changed Dynarmic in two ways that matter for performance (TSO-aware atomics and cache-line-padded exclusive monitors); see za-nvn: `docs/dev/jit-hooks.md`.
+We changed Dynarmic in two ways that matter for performance (TSO-aware atomics and cache-line-padded exclusive monitors); see nvn-native: `docs/dev/jit-hooks.md`.
 
-### 3.2 The hook layer (`za-nvn`)
+### 3.2 The hook layer (`nvn-native`)
 
-Dynarmic has no external dispatcher, so hooks must look like guest code. We map a few guest pages holding `svc #imm` words (the **stub page**) before the first guest instruction runs, and overwrite the first instruction of the guest's `nvnBootstrapLoader` import stub with an `svc`. Every cache of translated code is invalidated for the patched words. A host call runs inside the JIT callback with the guest registers copied in and out; it costs about 0.16 µs of envelope per call **[measured]**. Details, pitfalls, and the *verified-before-armed* policy: za-nvn: `docs/dev/jit-hooks.md`. Which sites are hooked, and for which game build, is data in a **game profile**: za-nvn: `docs/dev/game-profiles.md`.
+Dynarmic has no external dispatcher, so hooks must look like guest code. We map a few guest pages holding `svc #imm` words (the **stub page**) before the first guest instruction runs, and overwrite the first instruction of the guest's `nvnBootstrapLoader` import stub with an `svc`. Every cache of translated code is invalidated for the patched words. A host call runs inside the JIT callback with the guest registers copied in and out; it costs about 0.16 µs of envelope per call **[measured]**. Details, pitfalls, and the *verified-before-armed* policy: nvn-native: `docs/dev/jit-hooks.md`. Which sites are hooked, and for which game build, is data in a **game profile** (compiled in from the **game pack** of a game repository, or read from a user profile file): nvn-native: `docs/dev/game-profiles.md` and `docs/dev/game-packs.md`.
 
 ### 3.3 The NVN call entry and the API table (`nvnvk`)
 
@@ -132,7 +132,7 @@ A `Texture` owns a dedicated `VkImage`; it does not alias pool storage. The game
 
 ### 3.8 The write tracker
 
-Tracked pages are kept `PROT_READ` on the fastmem arena. The first guest store faults; the `SIGSEGV` handler marks the page dirty, makes it writable and lets the store retry; `Poll` re-arms. Eden's own writes (HLE file reads, kernel copies, hooks) go through a different mapping and never fault, so `Core::Memory` reports them to a **host-memory observer**, which forwards them to the tracker as "dirty", and reports map/unmap/protect changes as "remap". "Hot" pages that fault several times per frame are demoted to content-hash validation. Details: [texture-backing.md](texture-backing.md) and za-nvn: `docs/dev/jit-hooks.md`.
+Tracked pages are kept `PROT_READ` on the fastmem arena. The first guest store faults; the `SIGSEGV` handler marks the page dirty, makes it writable and lets the store retry; `Poll` re-arms. Eden's own writes (HLE file reads, kernel copies, hooks) go through a different mapping and never fault, so `Core::Memory` reports them to a **host-memory observer**, which forwards them to the tracker as "dirty", and reports map/unmap/protect changes as "remap". "Hot" pages that fault several times per frame are demoted to content-hash validation. Details: [texture-backing.md](texture-backing.md) and nvn-native: `docs/dev/jit-hooks.md`.
 
 ### 3.9 Transform feedback
 
@@ -146,7 +146,7 @@ The game creates its display textures itself. A present **blits** the game's tex
 
 A stall watchdog (on by default) writes one full diagnosis per stall: the last 64 NVN calls of every guest core, blocking waits, every host and guest thread's state, Vulkan state. A problems log records resource problems of draws; a canary mode checks that the game never modifies NVN struct bodies; optional per-frame telemetry is written locally on request. See [nvn-layer.md](nvn-layer.md#8-how-problems-are-reported).
 
-*Sources: the directories `src/` and `include/` of this repository; `za-nvn: src/video_core/nvn_glue/` and `za-nvn: src/core/arm/host_hooks/` (the host side)*
+*Sources: the directories `src/` and `include/` of this repository; `nvn-native: src/video_core/nvn_glue/` and `nvn-native: src/core/arm/host_hooks/` (the host side)*
 
 ## 4. Threads
 
@@ -227,17 +227,17 @@ Step by step:
 
 ## 6. Start-up and shutdown
 
-**Start-up.** The host does steps 1 and 2; the library does the rest. The reference host is `src/video_core/nvn_glue/nvn_native.cpp` of za-nvn; [hosting.md](hosting.md) is the generic recipe.
+**Start-up.** The host does steps 1 and 2; the library does the rest. The reference host is `src/video_core/nvn_glue/nvn_native.cpp` of nvn-native; [hosting.md](hosting.md) is the generic recipe.
 
-1. The host builds a `NvnVk::Config` and calls `NvnVk::Initialize(config, host)` **once, before the first NVN call**. `Initialize` registers a handler for every catalogue name, binds the log sink, the guest-memory accessor and the window callbacks (all through `NvnVk::Host`), configures the Vulkan context (WSI extensions, present-policy callbacks, preferred GPU), selects the production back ends (the program backend and the texture backing; they are created together with the Vulkan context) and starts the stats thread and the watchdog. It does not touch Vulkan yet. In za-nvn this runs from `Nvn::InstallHooksFromEnv(&emu_window)` in `video_core.cpp`, which does nothing unless the hook mode is set (the launcher sets `EDEN_NVN=native`).
-2. The host installs what it needs to intercept the guest: in za-nvn the host-memory observer (forwarding to `NvnVk::OnHostWrite` / `OnRemap`), `NvnVk::SetApiHandler(nvnDeviceGetProcAddress, ...)` and the **registered** hooks (the bootstrap import stub, the SDK abort logger, any game-profile hooks). At the first `RunThread` of the application process, `ActivateHostCalls` maps the stub pages, fills them with `svc` words and arms every registered hook (after verifying its instruction words, if it has any). Nothing of the guest has run yet.
+1. The host builds a `NvnVk::Config` and calls `NvnVk::Initialize(config, host)` **once, before the first NVN call**. `Initialize` registers a handler for every catalogue name, binds the log sink, the guest-memory accessor and the window callbacks (all through `NvnVk::Host`), configures the Vulkan context (WSI extensions, present-policy callbacks, preferred GPU), selects the production back ends (the program backend and the texture backing; they are created together with the Vulkan context) and starts the stats thread and the watchdog. It does not touch Vulkan yet. In nvn-native this runs from `Nvn::InstallHooksFromEnv(&emu_window, system)` in `video_core.cpp`; the hook mode `EDEN_NVN` defaults to `auto`, which activates the layer only for a game whose profile is recognised or whose `nvnBootstrapLoader` import verifies (`off` disables it).
+2. The host installs what it needs to intercept the guest: in nvn-native the host-memory observer (forwarding to `NvnVk::OnHostWrite` / `OnRemap`), `NvnVk::SetApiHandler(nvnDeviceGetProcAddress, ...)` and the **registered** hooks (the bootstrap import stub, the SDK abort logger, the hooks of the game pack, if it has any). At the first `RunThread` of the application process, `ActivateHostCalls` maps the stub pages, fills them with `svc` words and arms every registered hook (after verifying its instruction words, if it has any). Nothing of the guest has run yet.
 3. The game runs; its first NVN calls go through `nvnBootstrapLoader` and `nvnDeviceGetProcAddress` and receive thunks. Every thunk runs `NvnVk::FindApi(name)` once and then `NvnVk::Call(api, ctx, info)` per call.
 4. `nvnDeviceInitialize` creates the **Vulkan context** lazily (instance, device selection, device, VMA allocator, timeline semaphore, command pools, the host-op worker and garbage thread) and installs the production back ends for that context. If this fails the call returns false (see the requirements and messages in [nvn-layer.md](nvn-layer.md#6-vulkan-requirements)).
 5. The program backend, the draw device and the swapchain are created lazily at the first program, first submit and first window initialisation respectively.
 
-**Shutdown:** the host calls `NvnVk::BeginShutdown()` first (za-nvn: `System::Impl::ShutdownMainProcess` calls `Nvn::NativeBeginShutdown()`): from then on every NVN call returns 0 without touching Vulkan, every backend wait made for a guest thread returns promptly (`AbortBlockedWaits`), and the watchdog stops, so a guest thread blocked in an NVN call cannot keep the host from stopping its guest. Queued replay jobs are dropped. After the guest threads stopped and while the window still exists, the host calls `NvnVk::Shutdown()` (za-nvn: `Nvn::NativeShutdown()`, after removing its host-write observer): it stops the stats thread, builds the final report and summary, waits for the device, destroys every NVN object, then the context (swapchain, surface, instance). The order is **BeginShutdown, stop the guest, Shutdown**.
+**Shutdown:** the host calls `NvnVk::BeginShutdown()` first (nvn-native: `System::Impl::ShutdownMainProcess` calls `Nvn::NativeBeginShutdown()`): from then on every NVN call returns 0 without touching Vulkan, every backend wait made for a guest thread returns promptly (`AbortBlockedWaits`), and the watchdog stops, so a guest thread blocked in an NVN call cannot keep the host from stopping its guest. Queued replay jobs are dropped. After the guest threads stopped and while the window still exists, the host calls `NvnVk::Shutdown()` (nvn-native: `Nvn::NativeShutdown()`, after removing its host-write observer): it stops the stats thread, builds the final report and summary, waits for the device, destroys every NVN object, then the context (swapchain, surface, instance). The order is **BeginShutdown, stop the guest, Shutdown**.
 
-*Sources: include/nvnvk/nvnvk.h; nvnvk.cpp (Initialize, BeginShutdown, Shutdown); za-nvn: src/video_core/video_core.cpp; za-nvn: src/core/core.cpp; za-nvn: src/video_core/nvn_glue/nvn_native.cpp (InstallNative, NativeBeginShutdown, NativeShutdown); za-nvn: src/core/arm/dynarmic/arm_dynarmic_64.cpp (ActivateHostCalls); src/nvn_vk_runtime.cpp (EnsureContext, Shutdown); src/nvn_vk_ordered_worker.h*
+*Sources: include/nvnvk/nvnvk.h; nvnvk.cpp (Initialize, BeginShutdown, Shutdown); nvn-native: src/video_core/video_core.cpp; nvn-native: src/core/core.cpp; nvn-native: src/video_core/nvn_glue/nvn_native.cpp (InstallNative, NativeBeginShutdown, NativeShutdown); nvn-native: src/video_core/nvn_glue/nvn_hooks.cpp (InstallHooksFromEnv, EDEN_NVN); nvn-native: src/core/arm/dynarmic/arm_dynarmic_64.cpp (ActivateHostCalls); src/nvn_vk_runtime.cpp (EnsureContext, Shutdown); src/nvn_vk_ordered_worker.h*
 
 ## 7. Locks and ordering
 
@@ -254,27 +254,28 @@ Step by step:
 
 | Part | Origin | Notes |
 |---|---|---|
-| HLE kernel, services, audio, input, the SDL3 frontend skeleton | **Eden** (upstream base `fecc1b4`) | host side (za-nvn); credited in [CREDITS.md](../CREDITS.md) |
-| Dynarmic JIT | **Eden's in-tree copy** (MerryMage's Dynarmic) | host side; our hunks: TSO-aware ordering, exclusive-monitor padding (za-nvn: `docs/dev/jit-hooks.md`) |
-| Shader recompiler (SASS to IR to SPIR-V) | **Eden**, used unmodified | vendored in this repository as a byte-exact snapshot (`third_party/eden-shader-recompiler`, Eden commit `fecc1b4`, see its `SYNC.md`), or, in a host that already builds Eden's own `shader_recompiler` (za-nvn), taken from the host (provider `host`, see [hosting.md](hosting.md#4-cmake-integration)); never modified here **[measured: `MANIFEST.sha256`]**; credited in [CREDITS.md](../CREDITS.md) |
-| Host hooks, host-memory observer | ours, host side | `za-nvn: src/core/arm/host_hooks`, `za-nvn: src/core/host_memory_observer.h` |
+| HLE kernel, services, audio, input, the SDL3 frontend skeleton | **Eden** (upstream base `fecc1b4`) | host side (nvn-native); credited in [CREDITS.md](../CREDITS.md) |
+| Dynarmic JIT | **Eden's in-tree copy** (MerryMage's Dynarmic) | host side; our hunks: TSO-aware ordering, exclusive-monitor padding (nvn-native: `docs/dev/jit-hooks.md`) |
+| Shader recompiler (SASS to IR to SPIR-V) | **Eden**, used unmodified | vendored in this repository as a byte-exact snapshot (`third_party/eden-shader-recompiler`, Eden commit `fecc1b4`, see its `SYNC.md`), or, in a host that already builds Eden's own `shader_recompiler` (nvn-native), taken from the host (provider `host`, see [hosting.md](hosting.md#4-cmake-integration)); never modified here **[measured: `MANIFEST.sha256`]**; credited in [CREDITS.md](../CREDITS.md) |
+| Host hooks, host-memory observer | ours, host side | `nvn-native: src/core/arm/host_hooks`, `nvn-native: src/core/host_memory_observer.h` |
 | NVN dispatcher, catalogue, Vulkan implementation of NVN | ours, **the library** | this repository; the catalogue is generated from nnheaders ([nvn-layer.md](nvn-layer.md#1-the-generated-catalogue)) |
 | Texture module (layout, TIC/TSC, formats, ASTC, write tracker) | ours, following public facts, **the library** | the ASTC decode shader is derived from Eden/yuzu's `astc_decoder.comp`; layout facts follow deko3d as a reference; see [texture-backing.md](texture-backing.md) and [CREDITS.md](../CREDITS.md) |
-| Launcher, first-run setup, config file | ours, host side | `za-nvn: src/yuzu_cmd/launcher` (see the za-nvn user docs) |
-| Game profile | ours, host side | za-nvn: `docs/dev/game-profiles.md` |
+| Launcher, first-run setup, config file | ours, host side | `nvn-native: src/yuzu_cmd/launcher` (see the nvn-native user docs, `docs/user/`) |
+| Game profile and game-pack mechanism | ours, host side | nvn-native: `docs/dev/game-profiles.md`, `docs/dev/game-packs.md` |
+| Game packs (verified sites of one game, its patches) | ours, game repositories | one repository per game built on nvn-native, for example za-nvn |
 
-How much of Eden did the host integration touch? The hunks fall into a few groups: host-call SVC dispatch in `arm_dynarmic_64.cpp`; host-memory observer calls in `core/memory.cpp`; the headless Maxwell renderer (window info, swapchain-less construction, an empty surface); the hook install call in `video_core.cpp` and the shutdown calls in `core.cpp`; Dynarmic ordering and exclusive-monitor changes; the null audio sink that plays in real time and bounded audio probing; the SDL3 frontend (window size, title prefix, plain main loop); and developer instrumentation. The list of Eden files touched is in za-nvn: `docs/dev/jit-hooks.md`. None of those hunks is part of the library. The library includes no `common/`, `core/` or `video_core/` header of the host (only the shader recompiler's own headers, through the target the host provides) and copies no Eden source file; the files derived from yuzu/Eden code (the ASTC decode shader, the TIC format enum) keep their upstream notice blocks, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+How much of Eden did the host integration touch? The hunks fall into a few groups: host-call SVC dispatch in `arm_dynarmic_64.cpp`; host-memory observer calls in `core/memory.cpp`; the headless Maxwell renderer (window info, swapchain-less construction, an empty surface); the hook install call in `video_core.cpp` and the shutdown calls in `core.cpp`; Dynarmic ordering and exclusive-monitor changes; the null audio sink that plays in real time and bounded audio probing; the SDL3 frontend (window size, title prefix, plain main loop); and developer instrumentation. The list of Eden files touched is in nvn-native: `docs/dev/jit-hooks.md`. None of those hunks is part of the library. The library includes no `common/`, `core/` or `video_core/` header of the host (only the shader recompiler's own headers, through the target the host provides) and copies no Eden source file; the files derived from yuzu/Eden code (the ASTC decode shader, the TIC format enum) keep their upstream notice blocks, see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## 9. Where is the code
 
-Paths are relative to the root of this repository. Rows that start with `za-nvn:` are files of the reference host, which live in the za-nvn tree, not here.
+Paths are relative to the root of this repository. Rows that start with `nvn-native:` are files of the reference host, which live in the nvn-native tree, not here.
 
 | Directory | Responsibility |
 |---|---|
-| `za-nvn: src/core/arm/host_hooks/` | the hook registry: `Register`, `RegisterModuleRelative`, `AllocateThunk`, stub pages, trampolines, SVC table, instruction verification |
-| `za-nvn: src/core/arm/dynarmic/arm_dynarmic_64.{h,cpp}` | `CallSVC`/`HostCall` (host calls inside the JIT callback), `ProcessPatcher` (map pages, write code, invalidate caches), `ActivateHostCalls` |
-| `za-nvn: src/core/host_memory_observer.h`, `src/core/memory.{h,cpp}` | write and remap notifications, `GetFastmemArena()` |
-| `za-nvn: src/dynarmic/` | Eden's Dynarmic; our hunks are in `backend/x64/{emit_x64_memory.h, a64_emit_x64.cpp, fast_fences.h}`, `common/fast_ordered.h`, `frontend/A64/translate/impl/system.cpp`, `interface/exclusive_monitor.h` |
+| `nvn-native: src/core/arm/host_hooks/` | the hook registry: `Register`, `RegisterModuleRelative`, `AllocateThunk`, stub pages, trampolines, SVC table, instruction verification |
+| `nvn-native: src/core/arm/dynarmic/arm_dynarmic_64.{h,cpp}` | `CallSVC`/`HostCall` (host calls inside the JIT callback), `ProcessPatcher` (map pages, write code, invalidate caches), `ActivateHostCalls` |
+| `nvn-native: src/core/host_memory_observer.h`, `src/core/memory.{h,cpp}` | write and remap notifications, `GetFastmemArena()` |
+| `nvn-native: src/dynarmic/` | Eden's Dynarmic; our hunks are in `backend/x64/{emit_x64_memory.h, a64_emit_x64.cpp, fast_fences.h}`, `common/fast_ordered.h`, `frontend/A64/translate/impl/system.cpp`, `interface/exclusive_monitor.h` |
 | `third_party/eden-shader-recompiler/` | Eden's Maxwell shader recompiler and the `common/` headers it needs, byte-exact (`SYNC.md`, `MANIFEST.sha256`, `NOTICE.md`); not compiled when the host provides its own |
 | `src/compat/` | our stand-ins for four Eden `common/` headers, used only with the vendored recompiler ([README](../src/compat/README.md)) |
 | `cmake/` | `NvnvkDeps.cmake` (pinned FetchContent dependencies), `NvnvkVendoredRecompiler.cmake` |
@@ -288,20 +289,20 @@ Paths are relative to the root of this repository. Rows that start with `za-nvn:
 | `src/texture/` | the texture module: `block_linear*` (de-swizzle, CPU/AVX2/GPU), `astc_decoder`, `tic`/`tsc`/`sampler_map`, `tex_format`, `depth_convert`, `texture_content`, `write_tracker`, `guest_write_registry`, `dirty_plan`, `thread_pool`, `shaders/` (GLSL sources and generated SPIR-V), `backing/` (the glue to the NVN objects) |
 | `tools/` | generators (`gen_nvn_catalog.py`, `gen_nvn_vk_api.py`, `gen_format_table.py`, `gen_device_info.py`, `gen_shaders.sh`, ASTC vectors) and `regen-check.sh`; see `tools/README.md` |
 | `tests/` | the library's tests (`units/`, `gpu/`, `support/`, `bench/`, `data/` synthetic vectors); see [testing.md](testing.md) |
-| `za-nvn: src/video_core/nvn_glue/` | the za-nvn **host glue**: `nvn_native` (install, thunks, `CoreGuestMemory`, host-write observer adapter, `NativeHost`: Settings/EmuWindow to `NvnVk::Host`, shutdown order, pacing-test entry), `nvn_hooks` (trace mode), `game_profile*` (per-game sites), `nvn_guest_diag` (guest thread and stack diagnostics) |
-| `za-nvn: src/video_core/renderer_vulkan/`, `vulkan_common/` | Eden's renderer; small hunks make it run headless when native NVN owns presentation |
-| `za-nvn: src/yuzu_cmd/` | the SDL3 frontend; `launcher/` holds first-run setup, config, diagnostics |
-| `za-nvn: src/audio_core/sink/` | Eden's audio sinks; hunks for the real-time null sink and bounded probing |
-| `docs/` | documentation of the library (`za-nvn: docs/user/`, `za-nvn: docs/dev/` document the host) |
+| `nvn-native: src/video_core/nvn_glue/` | the nvn-native **host glue**: `nvn_native` (install, thunks, `CoreGuestMemory`, host-write observer adapter, `NativeHost`: Settings/EmuWindow to `NvnVk::Host`, shutdown order, pacing-test entry), `nvn_hooks` (trace mode), `game_profile*` (profile parser, site discovery and verification, the compiled-in pack profiles), `pack_hooks.h` (what a game pack's hook code may use), `nvn_guest_diag` (guest thread and stack diagnostics) |
+| `nvn-native: src/video_core/renderer_vulkan/`, `vulkan_common/` | Eden's renderer; small hunks make it run headless when native NVN owns presentation |
+| `nvn-native: src/yuzu_cmd/` | the SDL3 frontend; `launcher/` holds first-run setup, config, diagnostics |
+| `nvn-native: src/audio_core/sink/` | Eden's audio sinks; hunks for the real-time null sink and bounded probing |
+| `docs/` | documentation of the library (`nvn-native: docs/user/`, `nvn-native: docs/dev/` document the host) |
 
-Tests: the library's tests live under `tests/`, and the JIT litmus harness under `za-nvn: src/tests/jit_litmus/` (host side). See [testing.md](testing.md), which is authoritative. How the numbers in these pages were produced: [performance.md](performance.md).
+Tests: the library's tests live under `tests/`, and the JIT litmus harness under `nvn-native: src/tests/jit_litmus/` (host side). See [testing.md](testing.md), which is authoritative. How the numbers in these pages were produced: [performance.md](performance.md).
 
 ## 10. Design decisions and their reasons
 
 | Decision | Reason | Cost or limit |
 |---|---|---|
-| Implement NVN, not the Maxwell command stream | the game's calls carry intent (render passes, resource lifetimes) that is lost once they become register writes; shader programs, pools and textures can be handled with the real Vulkan model | only functions the game uses are tested; 21 are loud stubs; only one title is supported |
-| Hooks are real guest code (`svc` words) | Dynarmic has no external dispatcher | patched words must be verified per game build; see za-nvn: `docs/dev/jit-hooks.md` |
+| Implement NVN, not the Maxwell command stream | the game's calls carry intent (render passes, resource lifetimes) that is lost once they become register writes; shader programs, pools and textures can be handled with the real Vulkan model | only functions the game uses are tested; 21 are loud stubs; only one title has been run on it |
+| Hooks are real guest code (`svc` words) | Dynarmic has no external dispatcher | patched words must be verified per game build; see nvn-native: `docs/dev/jit-hooks.md` |
 | Host objects keyed by guest address, struct bodies never touched | the game's NVN structs are smaller than the headers; a header-sized write corrupted the game | the game must never copy or hand-build value structs (checked on 2.2 M calls); the canary mode checks it |
 | Import pool memory with `VK_EXT_external_memory_host` | zero copy, always coherent, no dirty tracking | shader reads cross PCIe (about 1/5 of VRAM bandwidth); needs fastmem; mirrored fallback is untested for this game |
 | Dedicated `VkImage` per texture and explicit de-swizzle | NVN textures live in pools before any Vulkan image exists, and block-linear data cannot be sampled directly | needs write tracking and an upload path |
@@ -315,7 +316,7 @@ Tests: the library's tests live under `tests/`, and the JIT litmus harness under
 
 Be honest with yourself about what this system is:
 
-- **One game.** The hooks, the frame-rate patch and the numbers are for one title and one build. Other games are not supported (za-nvn: `docs/dev/game-profiles.md`).
+- **One game.** Only one title has been run on the layer, and the numbers are for that title and one build, measured with the za-nvn game executable on nvn-native. The verified hook sites and the frame-rate patch of that title live in its game repository (za-nvn), not in nvnvk or nvn-native. Other games are untested; how a game is recognised and verified: nvn-native: `docs/dev/game-profiles.md`.
 - **One machine measured.** RTX 4060 Laptop (NVIDIA 595.x), Zen 5, Fedora 44. AMD, Intel and older NVIDIA GPUs are untested; the one early try on an AMD GPU did not render. The Vulkan requirements are listed exactly in [nvn-layer.md](nvn-layer.md#6-vulkan-requirements).
 - **Linux x86-64 only.** The JIT changes rest on x86-TSO.
 - **Short runs.** Soak tests were minutes, not hours; the loading-card hang (about 1 boot in 18, also seen with unmodified Eden) is a game-side race, not fixed here; see [performance.md](performance.md).
@@ -323,4 +324,4 @@ Be honest with yourself about what this system is:
 
 ## 12. Related pages
 
-[nvn-layer.md](nvn-layer.md) · za-nvn: `docs/dev/jit-hooks.md` · [shader-translation.md](shader-translation.md) · [texture-backing.md](texture-backing.md) · [pacing.md](pacing.md) · [testing.md](testing.md) · [performance.md](performance.md) · za-nvn: `docs/dev/game-profiles.md` · [contributing.md](../CONTRIBUTING.md) · [CREDITS.md](../CREDITS.md)
+[nvn-layer.md](nvn-layer.md) · nvn-native: `docs/dev/jit-hooks.md` · [shader-translation.md](shader-translation.md) · [texture-backing.md](texture-backing.md) · [pacing.md](pacing.md) · [testing.md](testing.md) · [performance.md](performance.md) · nvn-native: `docs/dev/game-profiles.md`, `docs/dev/game-packs.md` · [contributing.md](../CONTRIBUTING.md) · [CREDITS.md](../CREDITS.md)

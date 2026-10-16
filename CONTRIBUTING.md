@@ -47,8 +47,8 @@ and the project has promised its users honesty about how it was made (see the [R
 | Your own measurements, with n and conditions | Screenshots or videos of a game |
 | Placeholders such as `/path/to/nnheaders` | Real file names of games, personal paths, user names, keys, tickets, tokens |
 
-Offsets, build ids and instruction words of a particular game build do not belong in this library at all: they live in the host's game
-profile (see the documentation of the host, for example za-nvn). Real dumps may be used **locally** by developers through an environment variable that the test reads;
+Offsets, build ids and instruction words of a particular game build do not belong in this library at all: they live in a game pack of the
+host (see the nvn-native documentation, `nvn-native: docs/dev/game-packs.md`; game repositories such as za-nvn hold the packs). Real dumps may be used **locally** by developers through an environment variable that the test reads;
 tests must skip when it is not set, and the dumps never go into git.
 
 ## SPDX headers

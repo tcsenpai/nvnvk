@@ -13,7 +13,11 @@ function names the program asks for, and hands every intercepted call to `NvnVk:
 Vulkan: objects, command recording and replay, memory pools, textures (block-linear de-swizzling, ASTC), shaders (SASS to SPIR-V, shader
 objects, descriptor buffers), transform feedback, synchronisation, presentation and pacing. It does not emulate the Maxwell command stream
 and it does not hook anything itself: guest memory, the window, logging and pause state come from the host through the `NvnVk::Host`
-interface. The reference host is **za-nvn**, a fork of the Eden emulator, which uses this library as its graphics layer for one title.
+interface. The reference host is **nvn-native**, a fork of the Eden emulator (JIT hook layer, host glue, launcher, game-pack and game-profile
+machinery), which uses this library as its graphics layer. Game-specific parts (verified hook sites, patches such as a frame-rate option)
+live in per-game repositories (*game packs*) built on nvn-native, for example za-nvn. Three levels: **nvnvk** (this library) <- **nvn-native**
+(the generic host; contains nvnvk as a submodule) <- **game repositories** (contain nvn-native as a submodule). nvnvk was developed inside the
+Eden fork za-nvn and cut out of it as its own repository; nvn-native is the game-neutral rest of that fork.
 
 > **This code base was written by AI coding agents under human direction**, and verified by unit tests on synthetic data, GPU tests under the
 > Vulkan validation layer, and measurements. Every commit carries an `Assisted-by` trailer. See [LEGAL.md](LEGAL.md) and
@@ -23,12 +27,13 @@ interface. The reference host is **za-nvn**, a fork of the Eden emulator, which 
 
 - **Pre-1.0** (`kApiVersion` 0.1; the C++ API has no ABI promise and changes with the version). Linux x86-64 only: the write tracker uses
   `mprotect` and `SIGSEGV`, the watchdog reads `/proc`. Built and tested with GCC 16.2.1 only.
-- **One title has been run on it.** That title calls 251 of the 535 NVN functions; the other 284 have never been called by it and are
+- **One title has been run on it** (through a game repository on nvn-native). That title calls 251 of the 535 NVN functions; the other 284 have never been called by it and are
   **untested**. Of the 535 names, 427 have an implementation, 87 are documented no-op or constant-answer stubs (debug labels, hardware cache
   hints, ...), and 21 are loud stubs that log one "not implemented" error and return 0 so that the program keeps running
   ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)).
-- Measured on **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version, one CPU, one Linux distribution). Other GPUs and drivers
-  are untested; one early try on an AMD GPU did not render. The numbers and their conditions are in [docs/performance.md](docs/performance.md).
+- Measured on **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version, one CPU, one Linux distribution), with the za-nvn game
+  executable on nvn-native. Other GPUs and drivers are untested; one early try on an AMD GPU did not render. The numbers and their conditions
+  are in [docs/performance.md](docs/performance.md).
 - The standalone build compiles and runs the synthetic tests; running a real program needs a host that intercepts it
   ([docs/hosting.md](docs/hosting.md)).
 
@@ -37,16 +42,16 @@ interface. The reference host is **za-nvn**, a fork of the Eden emulator, which 
 - It is **not the first** NVN reimplementation, and not the first NVN-on-Vulkan layer (see [Related work](#related-work)).
 - It is **not novel** as a technique: handing out host thunks from the loader, recording and replaying commands, GPU de-swizzling, dirty-page
   tracking and frame pacing all exist elsewhere.
-- It is **not faster** than the emulator's own Maxwell path: on the one scene where both were measured under the same cap they were at
-  parity (30.0 vs 29.9 fps, about 8 % less CPU), and the uncapped comparison was never measured.
-- It does **not work for any game**. It runs one title; everything else is untested.
+- It is **not faster** than the emulator's own Maxwell path: on the one scene where both were measured under the same cap (za-nvn game
+  executable on nvn-native) they were at parity (30.0 vs 29.9 fps, about 8 % less CPU), and the uncapped comparison was never measured.
+- It does **not work for any game**. One title has been run on it; everything else is untested.
 
 What is offered instead: a reusable implementation of the NVN API with a narrow, documented host interface; a call-level differential
 against the real driver's behaviour; transform feedback implemented from the layout decoded out of the shader control section;
 synthetic tests that run under the validation layer; pacing and telemetry tooling; and written-down
 [NVN semantics](docs/semantics/README.md) that anyone may reuse (CC0).
 
-**Optional diagnostics.** `crit_trace` (critical-path event ring) and `hitch_log` (hitch detector) are separate from the NVN implementation: target `nvnvk_diag`, standard library only, namespace `NvnVk::Crit` / `NvnVk::Hitch`, headers `include/nvnvk/diag/*.h`. They are compiled in but disabled at run time unless `NVNVK_WAITLOG` / `NVNVK_HITCH` are set; the hot path of a disabled build is one load of a plain `bool`. A host's JIT and kernel call sites can use them through the public headers (za-nvn does).
+**Optional diagnostics.** `crit_trace` (critical-path event ring) and `hitch_log` (hitch detector) are separate from the NVN implementation: target `nvnvk_diag`, standard library only, namespace `NvnVk::Crit` / `NvnVk::Hitch`, headers `include/nvnvk/diag/*.h`. They are compiled in but disabled at run time unless `NVNVK_WAITLOG` / `NVNVK_HITCH` are set; the hot path of a disabled build is one load of a plain `bool`. A host's JIT and kernel call sites can use them through the public headers (nvn-native does).
 
 ## How it works, in one picture
 
@@ -81,8 +86,8 @@ NvnVk::Shutdown();                          // ... then this, while the window i
 
 [docs/hosting.md](docs/hosting.md) has a minimal host (about 55 lines; it passes a syntax check against the real headers, it was not linked
 or run), the thread contract, what a hook layer must provide (the `nvnBootstrapLoader` / `nvnDeviceGetProcAddress` thunks, AAPCS64 argument
-access, host-contiguous guest memory, write notifications) and a checklist for another game. In za-nvn the host glue is
-`za-nvn: src/video_core/nvn_glue/` (Settings and the emulator window become `Host`, Core::Memory becomes `GuestMemory`, the JIT hooks become
+access, host-contiguous guest memory, write notifications) and a checklist for another game. In nvn-native the host glue is
+`nvn-native: src/video_core/nvn_glue/` (Settings and the emulator window become `Host`, Core::Memory becomes `GuestMemory`, the JIT hooks become
 thunks that call `NvnVk::Call`).
 
 ## Building
@@ -127,7 +132,7 @@ kept in `third_party/eden-shader-recompiler/`: Eden commit `fecc1b4`, 196 files 
 headers), recorded in `SYNC.md` and `MANIFEST.sha256`, with the upstream licence headers intact (GPL-2.0-or-later and GPL-3.0-or-later; see its
 `NOTICE.md`). Four other Eden headers are replaced by our own stand-ins in `src/compat/shim/`. `tools/maintainer/sync-recompiler.sh` re-syncs
 the snapshot and re-runs a canary that pins the layout of `Shader::Profile`, `Shader::HostTranslateInfo` and `Shader::RuntimeInfo`. A host that already contains Eden's recompiler
-(as za-nvn does) uses `host`; the recompiler must exist exactly once per program, so CMake refuses `vendored` next to a target named `common` or
+(as nvn-native does) uses `host`; the recompiler must exist exactly once per program, so CMake refuses `vendored` next to a target named `common` or
 `shader_recompiler`. Details: [docs/building.md](docs/building.md#7-updating-the-vendored-recompiler).
 
 ### Generated files and generators
