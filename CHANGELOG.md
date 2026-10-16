@@ -10,6 +10,15 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 
 ## [Unreleased]
 
+### Fixed
+
+- Packed 16-bit colour formats (`RGBA4`, `RGB5`, `RGB5A1`, `RGB565`, `BGR565`, `BGR5`, `BGR5A1`, `A1BGR5`): textures are created with the
+  LSB-first channel order the content backing uploads with; their CPU-written content was not maintained before ("format table mismatch").
+- `ubo-static-overread` no longer reports uniform buffers whose size is not a multiple of 16 (the recompiler's 16-byte rounding of the used
+  size); the exact end of the highest immediate-offset read is recorded per cbuf.
+- A shader whose warm-up translation failed is not re-translated every time the game re-creates a program holding it.
+- Cube textures sampled as cube arrays (and back) get an adapted view, as in Eden, instead of the zero stand-in.
+
 ## [0.1.0] - 2026-10-15
 
 First public release: the NVN graphics API implemented on Vulkan, cut out of the za-nvn tree (an Eden fork, where it was developed) into its own
