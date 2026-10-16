@@ -234,10 +234,18 @@ DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBindi
                 } else {
                     range = std::min(std::max(r.size, declared), readable);
                 }
-                if (r.size < declared) {
-                    // used size below 64 KiB = every read of the cbuf has an immediate offset: the extent is known, not merely possible
-                    out.AddProblem(ubo.declared_size < 65536 ? Problems::Kind::UboStaticOverread : Problems::Kind::UboSmallerThanDeclared,
-                                   ubo.cbuf, r.size, declared);
+                if (ubo.declared_size >= 65536) {
+                    // a dynamic offset: the shader may read anything up to 64 KiB (counter only; the read may stay inside the bound size)
+                    if (r.size < declared) {
+                        out.AddProblem(Problems::Kind::UboSmallerThanDeclared, ubo.cbuf, r.size, declared);
+                    }
+                } else {
+                    // every read has an immediate offset: the exact end is known (static_end), or for an interface from an older cache
+                    // record only up to the 16-byte rounding of declared_size (then only a certain overread is reported)
+                    const u32 end = ubo.static_end != 0 ? ubo.static_end : (declared > 15 ? declared - 15 : 1);
+                    if (r.size < end) {
+                        out.AddProblem(Problems::Kind::UboStaticOverread, ubo.cbuf, r.size, ubo.static_end != 0 ? ubo.static_end : declared);
+                    }
                 }
             }
         }

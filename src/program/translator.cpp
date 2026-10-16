@@ -4,6 +4,7 @@
 #include "program/translator.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <exception>
@@ -126,6 +127,35 @@ std::string BuildRemap(const Shader::Info& info, StageSlot stage, std::vector<u3
                                 desc.is_integer});
     }
     return {};
+}
+
+/// Exact end (bytes, NOT rounded) of the highest read with an immediate offset per cbuf index, from the final IR. The recompiler's
+/// Info::constant_buffer_used_sizes rounds the extent up to 16 bytes, which made every cbuf bound with a size that is not a multiple of
+/// 16 look like a static overread (bound 4536 / "used" 4544 when the last read is a u32 at 4532). Dynamic offsets are covered by the
+/// recompiler's 64 KiB answer, so only the immediate reads matter here.
+std::array<u32, kNumUbo> StaticCbufEnds(const Shader::IR::Program& program) {
+    std::array<u32, kNumUbo> end{};
+    for (const Shader::IR::Block* block : program.blocks) {
+        for (const Shader::IR::Inst& inst : block->Instructions()) {
+            u32 bytes = 0;
+            switch (inst.GetOpcode()) {
+            case Shader::IR::Opcode::GetCbufU8:
+            case Shader::IR::Opcode::GetCbufS8: bytes = 1; break;
+            case Shader::IR::Opcode::GetCbufU16:
+            case Shader::IR::Opcode::GetCbufS16: bytes = 2; break;
+            case Shader::IR::Opcode::GetCbufU32:
+            case Shader::IR::Opcode::GetCbufF32: bytes = 4; break;
+            case Shader::IR::Opcode::GetCbufU32x2: bytes = 8; break;
+            default: continue;
+            }
+            const Shader::IR::Value index{inst.Arg(0)};
+            const Shader::IR::Value offset{inst.Arg(1)};
+            if (index.IsImmediate() && offset.IsImmediate() && index.U32() < kNumUbo) {
+                end[index.U32()] = std::max(end[index.U32()], offset.U32() + bytes);
+            }
+        }
+    }
+    return end;
 }
 
 u32 GenericMask(const Shader::VaryingState& state) {
@@ -262,6 +292,12 @@ std::unique_ptr<TranslatedStage> TranslateOnce(const TranslatorConfig& config, c
         *atomic_images = info.uses_atomic_image_u32;
 
         problem = BuildRemap(info, blob.stage, remap, iface);
+        if (problem.empty()) {
+            const std::array<u32, kNumUbo> ends = StaticCbufEnds(program);
+            for (auto& ubo : iface.ubos) {
+                ubo.static_end = ubo.cbuf < kNumUbo ? ends[ubo.cbuf] : 0;
+            }
+        }
         if (problem.empty() && (info.uses_render_area || info.uses_rescaling_uniform)) {
             problem = "shader needs the render-area / resolution-rescaling push constants (disable resolution scaling "
                       "in native NVN mode)";
@@ -467,6 +503,9 @@ void SerializeInterface(const StageInterface& iface, std::vector<u8>& out) {
     w.U32(iface.generic_loads);
     w.U32(iface.generic_stores);
     w.U32(iface.c1_bytes);
+    // optional trailer (records written before it ended at c1_bytes): the exact static read end of every ubo, in ubos order
+    w.U32(static_cast<u32>(iface.ubos.size()));
+    for (const auto& u : iface.ubos) w.U32(u.static_end);
 }
 
 bool DeserializeInterface(std::span<const u8> in, std::size_t& offset, StageInterface& iface) {
@@ -524,6 +563,13 @@ bool DeserializeInterface(std::span<const u8> in, std::size_t& offset, StageInte
     iface.generic_loads = r.U32();
     iface.generic_stores = r.U32();
     iface.c1_bytes = r.U32();
+    if (r.ok && r.pos < r.in.size()) {
+        const u32 n = r.Count();
+        if (n != iface.ubos.size()) {
+            return false;
+        }
+        for (auto& u : iface.ubos) u.static_end = r.U32();
+    }
     return r.ok;
 }
 

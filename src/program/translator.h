@@ -35,6 +35,9 @@ struct StageInterface {
     struct Ubo {
         u32 cbuf{};          ///< cbuf index = binding = kUboBase + cbuf (0 = driver table, 1 = static, 3.. = NVN uniform buffer cbuf-3)
         u32 declared_size{}; ///< bytes the shader may read (declared array size); the bound range should cover them
+        /// exact end of the highest read with an immediate offset (declared_size is that rounded up to 16, or 64 KiB when an offset is
+        /// dynamic); 0 = unknown (interface from a cache record written before this field existed)
+        u32 static_end{};
     };
     struct Ssbo {
         u32 slot{};          ///< NVN storage buffer index; binding = kSsboBase + slot

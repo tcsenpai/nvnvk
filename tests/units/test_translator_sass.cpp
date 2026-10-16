@@ -852,6 +852,43 @@ TEST(TranslatorRefusesMalformedSections) {
     }
 }
 
+// The used size of a cbuf is rounded up to 16 bytes by the recompiler; the exact end of the highest immediate-offset read is kept separately
+// (a cbuf bound with 4536 bytes whose last read is a u32 at 4532 is not an overread), and survives the cache round trip; an interface
+// record without the trailer (older build) reads back as "unknown" (0).
+TEST(TranslatorStaticCbufEnd) {
+    using namespace sass;
+    const Translation a = Translate(FragmentColor({FaddCbuf(0, 0, C(3, 0x10)), FmulCbuf(1, 1, C(4, 0x24))}));
+    REQUIRE(a.Ok());
+    const S::StageInterface& i = a.stage->iface;
+    REQUIRE(i.ubos.size() == 2u);
+    for (const auto& u : i.ubos) {
+        if (u.cbuf == 3) {
+            CHECK_EQ(u.static_end, 0x14u);
+            CHECK_EQ(u.declared_size, 0x20u);
+        } else {
+            CHECK_EQ(u.cbuf, 4u);
+            CHECK_EQ(u.static_end, 0x28u);
+            CHECK_EQ(u.declared_size, 0x30u);
+        }
+    }
+    std::vector<std::uint8_t> bytes;
+    S::SerializeInterface(i, bytes);
+    S::StageInterface back;
+    std::size_t off = 0;
+    REQUIRE(S::DeserializeInterface(bytes, off, back));
+    CHECK_EQ(off, bytes.size());
+    CHECK_EQ(back.ubos[0].static_end, i.ubos[0].static_end);
+    CHECK_EQ(back.ubos[1].static_end, i.ubos[1].static_end);
+    const std::vector<std::uint8_t> old(bytes.begin(), bytes.end() - (4 + 4 * 2)); // record of a build without the trailer
+    S::StageInterface legacy;
+    off = 0;
+    REQUIRE(S::DeserializeInterface(old, off, legacy));
+    CHECK_EQ(off, old.size());
+    CHECK_EQ(legacy.ubos.size(), 2u);
+    CHECK_EQ(legacy.ubos[0].static_end, 0u);
+    CHECK_EQ(legacy.ubos[0].declared_size, i.ubos[0].declared_size);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // Properties of the whole pipeline
 // ---------------------------------------------------------------------------------------------------------------------------
