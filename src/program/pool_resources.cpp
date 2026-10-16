@@ -170,7 +170,10 @@ bool PoolResolver::TextureAs(StageSlot stage, u32 handle, TexType wanted, Resolv
     if (!Texture(stage, handle, out) || out.type == wanted) {
         return out.view != VK_NULL_HANDLE;
     }
-    // adapt dimensionality: 2D <-> 2D array, 1D <-> 1D array (one layer, the layer coordinate is clamped to it)
+    // adapt dimensionality the way Eden's ImageView does for one TIC type (vk_texture_cache.cpp: a 1D/2D TIC gets the plain and the
+    // array view, a cube TIC the cube and the cube-array view): 2D <-> 2D array, 1D <-> 1D array (one layer, the layer coordinate is
+    // clamped to it), cube <-> cube array (the first cube / all whole cubes). Other pairs (cube instruction on a 2D TIC ...) have no
+    // view in Eden either: the caller binds its zero fallback, which reads like Eden's null descriptor (all zeros).
     PooledTexture scratch;
     const PooledTexture* e = LookupEntry(pools_, handle, scratch);
     const std::shared_ptr<NvnVk::Texture> tex = e ? e->texture.lock() : nullptr;
@@ -188,6 +191,12 @@ bool PoolResolver::TextureAs(StageSlot stage, u32 handle, TexType wanted, Resolv
     } else if (wanted == TexType::Color1D && out.type == TexType::ColorArray1D) {
         p.type = VK_IMAGE_VIEW_TYPE_1D;
         p.layer_count = 1;
+    } else if (wanted == TexType::ColorArrayCube && out.type == TexType::ColorCube && p.layer_count >= 6) {
+        p.type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        p.layer_count -= p.layer_count % 6;
+    } else if (wanted == TexType::ColorCube && out.type == TexType::ColorArrayCube && p.layer_count >= 6) {
+        p.type = VK_IMAGE_VIEW_TYPE_CUBE;
+        p.layer_count = 6;
     } else {
         return true; // not adaptable: the caller reports the mismatch and uses its fallback
     }
