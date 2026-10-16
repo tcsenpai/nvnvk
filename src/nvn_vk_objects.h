@@ -567,6 +567,8 @@ private:
     double deadline_ms_{};                 ///< sleep-pacing grid (modes that do not block on vblank)
     double acquire_deadline_ms_{};         ///< guest-side pacing grid of Acquire (only the guest thread that acquires touches it)
     double acquire_first_ms_{};            ///< time of the first paced Acquire (start of the boot-protection window)
+    double boot_textures_ms_{};            ///<   when the NVNVK_BOOT_PACE_TEXTURES count was reached
+    bool boot_pace_done_{};                ///<   the boot-protection window is over
     double load_rate_t_ms_{};              ///< loading-burst detector (Window::Acquire): start of the current measuring interval
     u64 load_rate_stamp_{};                ///<   Runtime::ObjectCreations() at its start
     double load_hold_until_ms_{};          ///<   the acquire grid stays at the 30 fps one until this time

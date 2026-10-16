@@ -848,18 +848,39 @@ bool Window::Acquire(const std::shared_ptr<Sync>& sync, s32& index) {
         // Boot protection: the boot race (the development notes (boot_race)) is lost when the render thread sleeps too little per frame while the
         // game loads. A game at interval 1 (NVNVK_TARGET_FPS=60) would only sleep ~16 ms: during the first NVNVK_BOOT_PACE_MS
         // (default 12000, 0 = off) the acquire grid is never shorter than the 30 fps one the boot was validated with.
+        // NVNVK_BOOT_PACE_TEXTURES=<n> (default 0 = off) ends the hold earlier, NVNVK_BOOT_PACE_AFTER_MS (default 1000) after the game has
+        // created n textures (the race is decided once the game's second load wave is under way: the failing boots of the note
+        // crashed with 117 textures created, the good ones had 281 when the race window closed).
         static const double kBootPaceMs = [] {
             const char* e = ::NvnVk::GetEnv("NVNVK_BOOT_PACE_MS");
             return e && *e ? std::atof(e) : 12000.0;
         }();
+        static const double kBootPaceTextures = [] {
+            const char* e = ::NvnVk::GetEnv("NVNVK_BOOT_PACE_TEXTURES");
+            return e && *e ? std::atof(e) : 0.0;
+        }();
+        static const double kBootPaceAfterMs = [] {
+            const char* e = ::NvnVk::GetEnv("NVNVK_BOOT_PACE_AFTER_MS");
+            return e && *e ? std::atof(e) : 1000.0;
+        }();
         double periods = static_cast<double>(present_interval_);
-        if (periods < 2.0 && kBootPaceMs > 0.0) {
+        if (periods < 2.0 && kBootPaceMs > 0.0 && !boot_pace_done_) {
             const double now = NowMs();
             if (acquire_first_ms_ <= 0.0) {
                 acquire_first_ms_ = now;
             }
-            if (now - acquire_first_ms_ < kBootPaceMs) {
+            const u64 textures = Runtime::Get().textures.Created();
+            if (kBootPaceTextures > 0.0 && boot_textures_ms_ <= 0.0 && static_cast<double>(textures) >= kBootPaceTextures) {
+                boot_textures_ms_ = now;
+            }
+            const bool by_textures = boot_textures_ms_ > 0.0 && now - boot_textures_ms_ >= kBootPaceAfterMs;
+            if (now - acquire_first_ms_ < kBootPaceMs && !by_textures) {
                 periods = 2.0;
+            } else {
+                boot_pace_done_ = true;
+                NVNVK_LOG_INFO("boot protection (30 fps acquire grid) ended %.0f ms after the first paced acquire (%s), %llu textures created",
+                               now - acquire_first_ms_, by_textures ? "texture count reached + NVNVK_BOOT_PACE_AFTER_MS" : "NVNVK_BOOT_PACE_MS",
+                               static_cast<unsigned long long>(textures));
             }
         }
         // Loading bursts on a CPU-starved host (the development notes (cold_hang)). The title -> station load can stall for good (all job threads
