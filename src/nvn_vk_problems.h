@@ -24,7 +24,8 @@ enum class Kind : u8 {
     UboSmallerThanDeclared,
     /// A uniform buffer bound with fewer bytes than the end of the highest immediate-offset read of the shader (every read of the cbuf
     /// has an immediate offset; the exact, unrounded end from the translator: StageInterface::Ubo::static_end): reads past the NVN size
-    /// return 0 on Maxwell, but see the neighbouring memory unless NVNVK_ROBUSTNESS2=1. `a` = bound size, `b` = read end. Counter only
+    /// return 0 on Maxwell, but see the neighbouring memory when robustBufferAccess2 is off (NVNVK_ROBUSTNESS2=0 or not available). `a` =
+    /// bound size, `b` = read end. Counter only
     /// (the read may be on a path that is not taken).
     UboStaticOverread,
     UboUnbound,          ///< cbuf with nothing bound: the shader reads zeros

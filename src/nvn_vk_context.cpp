@@ -128,11 +128,12 @@ struct FeatureChain {
     VkPhysicalDeviceConditionalRenderingFeaturesEXT conditional{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
     VkPhysicalDeviceRobustness2FeaturesEXT robustness2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
-    /// NVNVK_ROBUSTNESS2=1: enable robustBufferAccess2 (out-of-range uniform/storage/vertex buffer reads return 0 like Maxwell, so a
-    /// uniform buffer can be bound with its exact NVN size). Off by default: it adds a bounds check to every buffer access.
+    /// robustBufferAccess2 (out-of-range uniform/storage/vertex buffer reads return 0 like Maxwell, so a uniform buffer is bound with its
+    /// exact NVN size): on by default when the device has it (measured: no GPU/CPU cost, no pixel change in the district);
+    /// NVNVK_ROBUSTNESS2=0 turns it off (buffers are then bound with the shader's declared size and reads past the NVN size see memory).
     static bool Robustness2Wanted() {
         const char* e = ::NvnVk::GetEnv("NVNVK_ROBUSTNESS2");
-        return e && e[0] == '1';
+        return !e || e[0] != '0';
     }
 
     void Link(const std::vector<VkExtensionProperties>& exts) {
@@ -421,7 +422,8 @@ bool Context::CreateDevice() {
         want_ext(VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME) && chain.conditional.conditionalRendering;
     if (FeatureChain::Robustness2Wanted()) {
         caps.robust_buffer_access2 = want_ext(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) && chain.robustness2.robustBufferAccess2;
-        NVNVK_LOG_INFO("NVNVK_ROBUSTNESS2=1: robustBufferAccess2 %s", caps.robust_buffer_access2 ? "enabled" : "NOT available");
+        NVNVK_LOG_INFO("robustBufferAccess2 %s (NVNVK_ROBUSTNESS2=0 turns it off)",
+                       caps.robust_buffer_access2 ? "enabled" : "NOT available");
     }
     want_ext(VK_KHR_MAINTENANCE_5_EXTENSION_NAME); // A1B5G5R5 / A8 formats outside Vulkan 1.4
     if (pt_available || pw2_available) {

@@ -129,7 +129,7 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 |---|---|---|---|
 | `NVNVK_DEVICE` | unset | `nvn_vk_context.cpp` | `<index\|name substring>`: physical device selection; overrides `Config::preferred_device_index` / `preferred_device_name`. |
 | `NVNVK_VALIDATION` | off | `nvn_vk_runtime.cpp` | `1`: enable `VK_LAYER_KHRONOS_validation` when installed (same as `Config::enable_validation`). |
-| `NVNVK_ROBUSTNESS2` | off | `nvn_vk_context.cpp` | `1`: enable `robustBufferAccess2` when the device has it (out-of-range buffer reads return 0 like Maxwell); adds a bounds check to every buffer access. |
+| `NVNVK_ROBUSTNESS2` | on | `nvn_vk_context.cpp` | `0`: do not enable `robustBufferAccess2` (default: enabled when the device has it, so out-of-range buffer reads return 0 like Maxwell and uniform buffers are bound with their NVN size; measured on the reference machine: no GPU/CPU cost, no pixel change). |
 | `NVNVK_CANARY` | off | `nvn_vk_canary.cpp` | Any value except `0`: struct-body canary; detects guest writes into the opaque NVN structs ([nvn-layer.md](nvn-layer.md#4-memory-layout-of-guest-visible-structs)). |
 | `NVNVK_ASYNC_SUBMIT` | off in the library | `nvn_vk_draw.cpp` | Any value not starting with `0`: replay `nvnQueueSubmitCommands` on the `NvnSubmit` thread. The reference host's launcher turns it on. |
 | `NVNVK_GC_THREAD` | on | `nvn_vk_context.cpp` | `0`: destroy deferred Vulkan objects inline instead of on the `NvnGarbage` thread. |

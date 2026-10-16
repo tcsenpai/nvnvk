@@ -10,6 +10,17 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 
 ## [Unreleased]
 
+### Added
+
+- `NVNVK_BOOT_PACE_TEXTURES` / `NVNVK_BOOT_PACE_AFTER_MS`: the boot protection of the acquire grid can also end a set time after the game
+  has created a number of textures (off by default); one log line says when and why the protection ended.
+
+### Changed
+
+- `robustBufferAccess2` (`VK_EXT_robustness2`) is enabled by default when the device has it: out-of-range buffer reads return 0 as on
+  Maxwell and uniform buffers are bound with their NVN size. Measured on the reference machine (n=3 per arm): no GPU or CPU cost per frame,
+  district pixels within the run-to-run noise. `NVNVK_ROBUSTNESS2=0` turns it off.
+
 ### Fixed
 
 - Packed 16-bit colour formats (`RGBA4`, `RGB5`, `RGB5A1`, `RGB565`, `BGR565`, `BGR5`, `BGR5A1`, `A1BGR5`): textures are created with the
