@@ -24,6 +24,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "program/program_device.h"
@@ -192,6 +193,10 @@ private:
     std::deque<Job> urgent_, prefetch_, normal_;
     UsedList used_;
     std::unordered_map<Hash128, std::weak_ptr<StageEntry>, Hash128Hasher> entries_;
+    /// Blobs whose default translation failed in a warm-only job: not warmed again this run when a program holding them is
+    /// re-created (entries are weak: the game's program churn re-queued one failing translation 33 times in one session).
+    /// A draw that needs such a blob still translates it and reports the failure.
+    std::unordered_set<Hash128, Hash128Hasher> warm_failed_;
     u32 active_{};
     bool stop_{};
     std::vector<std::thread> workers_;

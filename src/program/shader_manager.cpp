@@ -255,7 +255,14 @@ std::shared_ptr<StageEntry> ShaderManager::GetStage(std::shared_ptr<const Shader
     } else if (config_.eager == EagerPolicy::All) {
         Enqueue(entry, entry->variants_.front().get(), JobPriority::Normal);
     } else if (config_.eager == EagerPolicy::Stored && cache_.Enabled()) {
-        Enqueue(entry, entry->variants_.front().get(), JobPriority::Normal, true);
+        bool failed_before;
+        {
+            std::scoped_lock lock{mutex_};
+            failed_before = warm_failed_.contains(blob->hash);
+        }
+        if (!failed_before) {
+            Enqueue(entry, entry->variants_.front().get(), JobPriority::Normal, true);
+        }
     }
     return entry;
 }
@@ -585,9 +592,13 @@ void ShaderManager::Warm(const std::shared_ptr<StageEntry>& entry_ptr) {
     std::unique_ptr<TranslatedStage> translated = TranslateStage(device.host.translator, *entry.blob, AnswerTable{}, &error, &ts);
     const double translate_ms = MsSince(t0);
     if (!translated) {
-        // not remembered anywhere: a draw that needs the blob translates (and reports) it again
+        // a draw that needs the blob translates (and reports) it again; warm jobs of re-created entries skip it (warm_failed_)
         NVNVK_LOG_ERROR("program backend: translation of %s shader %s failed: %s", StageName(entry.blob->stage),
                         entry.blob->hash.Hex().c_str(), error.c_str());
+        {
+            std::scoped_lock lock{mutex_};
+            warm_failed_.insert(entry.blob->hash);
+        }
         std::scoped_lock s{stats_mutex_};
         ++stats_.failed;
         return;
