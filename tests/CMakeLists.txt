@@ -93,6 +93,7 @@ endif()
 set(NVN_CPU_ONLY_TESTS
     units/test_barrier_logic.cpp
     units/test_pacing.cpp
+    units/test_guest_wait.cpp
     units/test_block_linear.cpp
     units/test_dirty_plan.cpp
     units/test_guest_write_registry.cpp

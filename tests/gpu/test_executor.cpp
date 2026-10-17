@@ -19,6 +19,7 @@
 
 #include "harness/env.h"
 #include "nvn_vk_builder_state.h"
+#include "nvn_vk_objects.h"
 #include "test_framework.h"
 #include "texture/block_linear_cpu.h"
 #include "texture/guest_write_registry.h"
@@ -1003,6 +1004,100 @@ GPU_TEST(ExecutorNvRmSurfaceInterop) {
     CHECK_EQ(NvnVk::NotImplementedCount(), b + 2);
     e.Shutdown();
     NvnVk::UseDefaultBackends(false);
+}
+
+// nvnSyncWait from a guest thread whose host can sleep it in its kernel (Host::DeferGuestRetry): a wait that does not end within the
+// host-side slice asks for a sleep + repeated call instead of holding the calling thread; the repeated call finds the fence.
+GPU_TEST(ExecutorSyncGuestRetry) {
+    ExecutorValidationGuard validation_guard_;
+    std::vector<NvnVk::u64> retries;
+    NvnVk::u32 thread_id = 42;
+    NvnVk::ContextCreateInfo cfg = BaseConfig();
+    cfg.defer_guest_retry = [&retries](NvnVk::u64 ns) {
+        retries.push_back(ns);
+        return true;
+    };
+    cfg.guest_thread_id = [&thread_id] { return thread_id; };
+    Env e;
+    CHECK(e.Init(cfg));
+    if (!e.ready) return;
+    using Nvn::SyncWaitResult;
+    const auto R = [](SyncWaitResult r) { return static_cast<u32>(r); };
+    const u64 sync = e.NewSync();
+    const std::shared_ptr<NvnVk::Sync> s = NvnVk::Runtime::Get().syncs.Find(sync);
+    CHECK(s != nullptr);
+    if (!s) return;
+
+    // a fence queued behind the replay thread and not applied yet: the forever wait returns after the slice with a retry request
+    s->NotePendingFence();
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_EQ(A::nvnSyncWait(sync, ~0ull), R(SyncWaitResult::TIMEOUT_EXPIRED));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(100));
+    CHECK_EQ(retries.size(), 1u);
+    if (!retries.empty()) CHECK_EQ(retries[0], 500'000u);
+    // timeout 0 polls: no sleep, no retry, also in the middle of a series
+    CHECK_EQ(A::nvnSyncWait(sync, 0), R(SyncWaitResult::TIMEOUT_EXPIRED));
+    CHECK_EQ(retries.size(), 1u);
+    // the fence lands (nothing outstanding on the GPU): the repeated call reports the wait as satisfied, and the series ends
+    s->FenceQueued(NvnVk::GetContext()->LastSubmittedValue());
+    CHECK_EQ(A::nvnSyncWait(sync, ~0ull), R(SyncWaitResult::CONDITION_SATISFIED));
+    CHECK_EQ(A::nvnSyncWait(sync, ~0ull), R(SyncWaitResult::ALREADY_SIGNALED));
+    CHECK_EQ(retries.size(), 1u);
+
+    // a finite timeout is kept across the repeated calls: 3 ms of retries end in TIMEOUT_EXPIRED although each call passes 3 ms again
+    const u64 pending = e.NewSync();
+    const std::shared_ptr<NvnVk::Sync> p = NvnVk::Runtime::Get().syncs.Find(pending);
+    p->NotePendingFence();
+    retries.clear();
+    const auto t1 = std::chrono::steady_clock::now();
+    u32 r = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const std::size_t before = retries.size();
+        r = A::nvnSyncWait(pending, 3'000'000);
+        if (retries.size() == before) break;
+        std::this_thread::sleep_for(std::chrono::nanoseconds(retries.back())); // the guest's kernel sleep
+    }
+    const auto spent = std::chrono::steady_clock::now() - t1;
+    CHECK_EQ(r, R(SyncWaitResult::TIMEOUT_EXPIRED));
+    CHECK(retries.size() >= 2u);
+    CHECK(spent >= std::chrono::milliseconds(3));
+    CHECK(spent < std::chrono::milliseconds(100));
+
+    // the sync is finalized while its waiter sleeps (another guest thread): the repeated call fails cleanly, and a later wait of the
+    // same thread on a new sync at that address does not inherit anything harmful (a never-fenced sync is signalled)
+    retries.clear();
+    CHECK_EQ(A::nvnSyncWait(pending, ~0ull), R(SyncWaitResult::TIMEOUT_EXPIRED));
+    CHECK_EQ(retries.size(), 1u);
+    A::nvnSyncFinalize(pending);
+    CHECK_EQ(A::nvnSyncWait(pending, ~0ull), R(SyncWaitResult::FAILED));
+    CHECK(A::nvnSyncInitialize(pending, e.device));
+    const u32 again = A::nvnSyncWait(pending, ~0ull);
+    CHECK(again == R(SyncWaitResult::ALREADY_SIGNALED) || again == R(SyncWaitResult::CONDITION_SATISFIED));
+    CHECK_EQ(retries.size(), 1u);
+
+    // without a guest thread id the library cannot recognise a repeated call: it waits on the calling thread
+    thread_id = 0;
+    const u64 q = e.NewSync();
+    NvnVk::Runtime::Get().syncs.Find(q)->NotePendingFence();
+    CHECK_EQ(A::nvnSyncWait(q, 2'000'000), R(SyncWaitResult::TIMEOUT_EXPIRED));
+    CHECK_EQ(retries.size(), 1u);
+
+    // a real GPU fence (submitted work) through the same path
+    thread_id = 43;
+    const u64 g = e.NewSync();
+    A::nvnQueueFenceSync(e.queue, g, static_cast<u32>(Nvn::SyncCondition::ALL_GPU_COMMANDS_COMPLETE), 0);
+    for (int i = 0; i < 1000; ++i) {
+        const std::size_t before = retries.size();
+        r = A::nvnSyncWait(g, ~0ull);
+        if (retries.size() == before) break;
+        std::this_thread::sleep_for(std::chrono::nanoseconds(retries.back()));
+    }
+    CHECK(r == R(SyncWaitResult::ALREADY_SIGNALED) || r == R(SyncWaitResult::CONDITION_SATISFIED));
+    A::nvnSyncFinalize(sync);
+    A::nvnSyncFinalize(q);
+    A::nvnSyncFinalize(g);
+    A::nvnSyncFinalize(pending);
+    e.Shutdown();
 }
 
 
