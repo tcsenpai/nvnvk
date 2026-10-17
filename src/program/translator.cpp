@@ -70,29 +70,40 @@ std::string BuildRemap(const Shader::Info& info, StageSlot stage, std::vector<u3
         const u32 used = info.uses_global_memory ? 65536u : info.constant_buffer_used_sizes[desc.index];
         iface.ubos.push_back({desc.index, used});
     }
+    const auto hex = [](u32 v) {
+        char b[16];
+        std::snprintf(b, sizeof(b), "%x", v);
+        return std::string{b};
+    };
     for (const auto& desc : info.storage_buffers_descriptors) {
         if (desc.count != 1) {
             return "storage buffer array (count " + std::to_string(desc.count) + ")";
         }
         const int slot = desc.cbuf_index == 0 ? StorageSlotFromC0Offset(stage, desc.cbuf_offset) : -1;
-        if (slot < 0) {
-            return "storage buffer descriptor at c[" + std::to_string(desc.cbuf_index) + "][0x" +
-                   [&] {
-                       char b[16];
-                       std::snprintf(b, sizeof(b), "%x", desc.cbuf_offset);
-                       return std::string{b};
-                   }() + "] is outside the stage's NVN storage buffer table (descriptor c[0] offsets:" + [&] {
-                       std::string all;
-                       for (const auto& d : info.storage_buffers_descriptors) {
-                           char b[24];
-                           std::snprintf(b, sizeof(b), " %u:0x%x", d.cbuf_index, d.cbuf_offset);
-                           all += b;
-                       }
-                       return all;
-                   }() + ")";
+        if (slot >= 0) {
+            StageInterface::Ssbo s{static_cast<u32>(slot), desc.cbuf_offset, desc.is_written};
+            remap.push_back(s.Binding());
+            iface.ssbos.push_back(s);
+            continue;
         }
-        remap.push_back(kSsboBase + static_cast<u32>(slot));
-        iface.ssbos.push_back({static_cast<u32>(slot), desc.cbuf_offset, desc.is_written});
+        // compute: a uniform buffer binding read with global loads through the compute uniform buffer table
+        const int ubo = desc.cbuf_index == 0 ? ComputeUniformSlotFromC0Offset(stage, desc.cbuf_offset) : -1;
+        if (ubo >= 0) {
+            if (desc.is_written) {
+                return "compute shader writes NVN uniform buffer " + std::to_string(ubo) + " through its c[0][0x" +
+                       hex(desc.cbuf_offset) + "] entry";
+            }
+            StageInterface::Ssbo s{static_cast<u32>(ubo), desc.cbuf_offset, false, StageInterface::Ssbo::Source::Uniform};
+            remap.push_back(s.Binding());
+            iface.ssbos.push_back(s);
+            continue;
+        }
+        std::string all;
+        for (const auto& d : info.storage_buffers_descriptors) {
+            all += " " + std::to_string(d.cbuf_index) + ":0x" + hex(d.cbuf_offset);
+        }
+        return "storage buffer descriptor at c[" + std::to_string(desc.cbuf_index) + "][0x" + hex(desc.cbuf_offset) +
+               "] is outside the stage's NVN storage buffer table (descriptor c[0] offsets:" + all + ")";
     }
     if (!info.texture_buffer_descriptors.empty()) {
         return "texture buffers (TEXTURE_BUFFER targets) are not supported";
@@ -104,14 +115,20 @@ std::string BuildRemap(const Shader::Info& info, StageSlot stage, std::vector<u3
         if (desc.count != 1 || desc.has_secondary) {
             return "texture descriptor arrays / separate sampler handles are not supported";
         }
-        const int slot = desc.cbuf_index == 2 ? TextureSlotFromC2Offset(desc.cbuf_offset) : -1;
+        StageInterface::Tex t{0, ToTexType(desc.type), desc.is_depth, desc.is_multisample, desc.is_integer};
+        int slot = desc.cbuf_index == 2 ? TextureSlotFromC2Offset(desc.cbuf_offset) : -1;
+        if (slot < 0 && desc.cbuf_index == 2) {
+            // a texture instruction on an image handle (TXQ = imageSize(): Maxwell has no surface size query)
+            slot = ImageSlotFromC2Offset(desc.cbuf_offset);
+            t.from_image_table = slot >= 0;
+        }
         if (slot < 0) {
             return "texture handle read from c[" + std::to_string(desc.cbuf_index) + "][" +
                    std::to_string(desc.cbuf_offset) + "] (bindless handle outside the c[2] table)";
         }
-        remap.push_back(kTexBase + static_cast<u32>(slot));
-        iface.textures.push_back({static_cast<u32>(slot), ToTexType(desc.type), desc.is_depth, desc.is_multisample,
-                                  desc.is_integer});
+        t.slot = static_cast<u32>(slot);
+        remap.push_back(t.Binding());
+        iface.textures.push_back(t);
     }
     for (const auto& desc : info.image_descriptors) {
         if (desc.count != 1) {
@@ -195,6 +212,19 @@ u8 AnswerFor(const SpecInputs& inputs, StageSlot stage, QueryId id, u8 unknown) 
         const TextureAnswer a = id.kind == QueryKind::Texture ? inputs.textures->SampledTexture(stage, id.slot)
                                                                : inputs.textures->StorageImage(stage, id.slot);
         return a.valid ? EncodeTexture(a.type, a.is_integer) : unknown;
+    }
+    case QueryKind::AlphaTest: {
+        // always known from draw state; the reference only matters (and only creates variants) while a test is enabled
+        const u8 func = EncodeAlphaFunc(inputs.alpha_func);
+        if (id.slot == kAlphaQueryFunc) {
+            return func;
+        }
+        if (func == kAlphaFuncAlways || id.slot < kAlphaQueryRef || id.slot >= kAlphaQueryRef + 4) {
+            return 0;
+        }
+        u8 ref[4];
+        std::memcpy(ref, &inputs.alpha_ref, sizeof(ref));
+        return ref[id.slot - kAlphaQueryRef];
     }
     }
     return 0;
@@ -313,7 +343,19 @@ std::unique_ptr<TranslatedStage> TranslateOnce(const TranslatorConfig& config, c
                                          ? answers.Lookup({QueryKind::VertexAttribute, static_cast<u8>(i)})
                                          : kDefaultAttributeAnswer;
                 }
-                ShaderTranslatorAdapter::FillRuntimeInfo(runtime, input_types);
+                // alpha test (nvnColorStateSetAlphaTest + nvnCommandBufferSetAlphaRef): a specialisation of fragment shaders that write
+                // render target 0; the recompiler compares RT0 alpha with the reference and discards (RuntimeInfo::alpha_test_*)
+                u8 alpha_func = kAlphaFuncAlways;
+                float alpha_ref = 0.0f;
+                if (blob.stage == StageSlot::Fragment) {
+                    alpha_func = answers.Lookup({QueryKind::AlphaTest, kAlphaQueryFunc});
+                    std::array<u8, 4> ref_bytes{};
+                    for (u32 b = 0; b < 4; ++b) {
+                        ref_bytes[b] = answers.Lookup({QueryKind::AlphaTest, static_cast<u8>(kAlphaQueryRef + b)});
+                    }
+                    std::memcpy(&alpha_ref, ref_bytes.data(), sizeof(alpha_ref));
+                }
+                ShaderTranslatorAdapter::FillRuntimeInfo(runtime, input_types, alpha_func, alpha_ref);
                 Shader::Maxwell::ConvertLegacyToGeneric(program, runtime);
                 problem = ApplyXfb(config, blob, info, runtime);
                 if (problem.empty()) {
@@ -369,7 +411,7 @@ std::unique_ptr<TranslatedStage> TranslateOnce(const TranslatorConfig& config, c
         SetError(error, "internal: generated SPIR-V has a descriptor binding outside the recompiler's descriptor list");
         return nullptr;
     }
-    // queries: what the environment was asked + the vertex attributes the shader loads
+    // queries: what the environment was asked + the vertex attributes the shader loads + the alpha test of render target 0
     std::set<QueryId> queries = env.Queries();
     if (blob.stage == StageSlot::Vertex) {
         for (u32 i = 0; i < 32; ++i) {
@@ -378,13 +420,18 @@ std::unique_ptr<TranslatedStage> TranslateOnce(const TranslatorConfig& config, c
             }
         }
     }
+    if (blob.stage == StageSlot::Fragment && (iface.fragment_color_mask & 1u) != 0) {
+        for (u8 slot = 0; slot < kAlphaQueryCount; ++slot) {
+            queries.insert({QueryKind::AlphaTest, slot});
+        }
+    }
     for (const QueryId& q : queries) {
         iface.queries.push_back(q);
         iface.answers.push_back(answers.Lookup(q));
     }
     std::sort(iface.ubos.begin(), iface.ubos.end(), [](auto& a, auto& b) { return a.cbuf < b.cbuf; });
-    std::sort(iface.ssbos.begin(), iface.ssbos.end(), [](auto& a, auto& b) { return a.slot < b.slot; });
-    std::sort(iface.textures.begin(), iface.textures.end(), [](auto& a, auto& b) { return a.slot < b.slot; });
+    std::sort(iface.ssbos.begin(), iface.ssbos.end(), [](auto& a, auto& b) { return a.Binding() < b.Binding(); });
+    std::sort(iface.textures.begin(), iface.textures.end(), [](auto& a, auto& b) { return a.Binding() < b.Binding(); });
     std::sort(iface.images.begin(), iface.images.end(), [](auto& a, auto& b) { return a.slot < b.slot; });
     return result;
 }
@@ -479,10 +526,11 @@ void SerializeInterface(const StageInterface& iface, std::vector<u8>& out) {
     w.U32(static_cast<u32>(iface.ubos.size()));
     for (const auto& u : iface.ubos) { w.U32(u.cbuf); w.U32(u.declared_size); }
     w.U32(static_cast<u32>(iface.ssbos.size()));
-    for (const auto& s : iface.ssbos) { w.U32(s.slot); w.U32(s.c0_offset); w.Bool(s.written); }
+    for (const auto& s : iface.ssbos) { w.U32(s.slot); w.U32(s.c0_offset); w.Bool(s.written); w.Byte(static_cast<u8>(s.source)); }
     w.U32(static_cast<u32>(iface.textures.size()));
     for (const auto& t : iface.textures) {
         w.U32(t.slot); w.Byte(static_cast<u8>(t.type)); w.Bool(t.is_depth); w.Bool(t.is_multisample); w.Bool(t.is_integer);
+        w.Bool(t.from_image_table);
     }
     w.U32(static_cast<u32>(iface.images.size()));
     for (const auto& t : iface.images) {
@@ -527,6 +575,11 @@ bool DeserializeInterface(std::span<const u8> in, std::size_t& offset, StageInte
         s.slot = r.U32();
         s.c0_offset = r.U32();
         s.written = r.Bool();
+        const u8 source = r.Byte();
+        if (source > static_cast<u8>(StageInterface::Ssbo::Source::Uniform)) {
+            return false;
+        }
+        s.source = static_cast<StageInterface::Ssbo::Source>(source);
         iface.ssbos.push_back(s);
     }
     for (u32 n = r.Count(), i = 0; i < n && r.ok; ++i) {
@@ -536,6 +589,7 @@ bool DeserializeInterface(std::span<const u8> in, std::size_t& offset, StageInte
         t.is_depth = r.Bool();
         t.is_multisample = r.Bool();
         t.is_integer = r.Bool();
+        t.from_image_table = r.Bool();
         iface.textures.push_back(t);
     }
     for (u32 n = r.Count(), i = 0; i < n && r.ok; ++i) {

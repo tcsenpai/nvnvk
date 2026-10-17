@@ -127,26 +127,29 @@ inline spirv::Report ValidateSpirv(const std::vector<std::uint32_t>& words, NvnV
 }
 
 /// The descriptor model of program_abi.h as seen in the SPIR-V: one set per stage (compute: set 0, like the layer's descriptor set
-/// array), uniform buffers at bindings [0, kNumUbo), storage buffers at kSsboBase.., sampled images at kTexBase.., storage images at
-/// kImgBase.. (CHECKs; the recompiler numbers bindings densely, PatchSpirvDescriptors must have moved every one).
+/// array), uniform buffers at bindings [0, kNumUbo), storage buffers at kSsboBase.. (compute uniform buffers read through c[0]: at
+/// kGlobalUboBase..), sampled images at kTexBase.. (textures on image handles: kImgTexBase..), storage images at kImgBase.. (CHECKs; the
+/// recompiler numbers bindings densely, PatchSpirvDescriptors must have moved every one).
 inline void CheckUniversalLayout(const spirv::Report& report, NvnVk::Shaders::StageSlot stage) {
     namespace S = NvnVk::Shaders;
     const std::uint32_t set = stage == S::StageSlot::Compute ? 0u : static_cast<std::uint32_t>(stage);
+    const auto in = [](std::uint32_t binding, std::uint32_t base, std::uint32_t count) { return binding >= base && binding < base + count; };
     for (const spirv::Descriptor& d : report.descriptors) {
         INFO("descriptor variable %" << d.variable << " set " << d.set << " binding " << d.binding);
         CHECK_EQ(d.set, set);
         switch (d.storage_class) {
         case spirv::StorageClass::Uniform:
-            CHECK(d.binding >= S::kUboBase && d.binding < S::kUboBase + S::kNumUbo);
+            CHECK(in(d.binding, S::kUboBase, S::kNumUbo));
             break;
         case spirv::StorageClass::StorageBuffer:
-            CHECK(d.binding >= S::kSsboBase && d.binding < S::kSsboBase + S::kNumSsbo);
+            CHECK((in(d.binding, S::kSsboBase, S::kNumSsbo) ||
+                   (stage == S::StageSlot::Compute && in(d.binding, S::kGlobalUboBase, S::kNumGlobalUbo))));
             break;
         case spirv::StorageClass::UniformConstant:
             if (d.image && d.image->sampled == 2) {
-                CHECK(d.binding >= S::kImgBase && d.binding < S::kImgBase + S::kNumImg);
+                CHECK(in(d.binding, S::kImgBase, S::kNumImg));
             } else {
-                CHECK(d.binding >= S::kTexBase && d.binding < S::kTexBase + S::kNumTex);
+                CHECK((in(d.binding, S::kTexBase, S::kNumTex) || in(d.binding, S::kImgTexBase, S::kNumImgTex)));
             }
             break;
         default:

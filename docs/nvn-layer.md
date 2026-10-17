@@ -224,7 +224,7 @@ The **21 not-implemented functions** (`nvn_vk_api_unimplemented.cpp`) are: `nvnC
 |---|---|
 | `nvnMemoryPoolInitialize` | `VIRTUAL` pools (need sparse buffer binding); the call fails |
 | `nvnTextureInitialize` | `TEXTURE_BUFFER` targets (texel buffer views) |
-| draws | `QUADS` and `LINE_LOOP` primitives (skipped); `UNSIGNED_BYTE` indices; indirect, index or vertex buffers in a mirrored or unmapped pool; vertex stream divisor greater than 1 (treated as 1); separate texture/sampler handle binds; tessellation state; advanced blend modes; alpha test other than `ALWAYS` |
+| draws | `QUADS` and `LINE_LOOP` primitives (skipped); `UNSIGNED_BYTE` indices; indirect, index or vertex buffers in a mirrored or unmapped pool; vertex stream divisor greater than 1 (treated as 1); separate texture/sampler handle binds; tessellation state; advanced blend modes (the alpha test is a fragment shader specialisation, see [shader-translation.md](shader-translation.md#6-specialisation-variants-of-one-shader)) |
 | clears | partial colour channel masks and partial stencil masks (they would need a masked draw); clears of non-renderable formats |
 | copies | ASTC/BC textures that are stored decoded (as a fallback), unaligned buffer offsets, 3D <-> array copies, scaled or format-converting multisample copies |
 | counters | counter types other than `SAMPLES_PASSED`, `TIMESTAMP` and `TIMESTAMP_TOP`: reads as 0 |

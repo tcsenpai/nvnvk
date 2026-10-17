@@ -173,12 +173,19 @@ void ShaderTranslatorAdapter::FillProfile(const DeviceFacts& facts, Shader::Prof
     h.ApplyDescriptorLimitPolicy();
 }
 
-void ShaderTranslatorAdapter::FillRuntimeInfo(Shader::RuntimeInfo& runtime, const std::array<u32, 32>& generic_input_types) {
+void ShaderTranslatorAdapter::FillRuntimeInfo(Shader::RuntimeInfo& runtime, const std::array<u32, 32>& generic_input_types, u8 alpha_func,
+                                               float alpha_ref) {
     runtime.convert_depth_mode = false; // NVN depth mode NEAR_IS_ZERO == Vulkan [0, 1]
     runtime.y_negate = false;           // origin handling is a viewport flip in the draw path
     runtime.previous_stage_stores.mask.set();
     for (u32 i = 0; i < 32; ++i) {
         runtime.generic_input_types[i] = static_cast<Shader::AttributeType>(generic_input_types[i]);
+    }
+    // NVN AlphaFunc NEVER (1) .. GEQUAL (7) are Shader::CompareFunction Never (0) .. GreaterThanEqual (6) in the same order; no test
+    // leaves the optional empty (the recompiler then emits nothing, byte-identical SPIR-V to a shader without alpha test support)
+    if (alpha_func >= 1 && alpha_func <= 7) {
+        runtime.alpha_test_func = static_cast<Shader::CompareFunction>(alpha_func - 1);
+        runtime.alpha_test_reference = alpha_ref;
     }
 }
 

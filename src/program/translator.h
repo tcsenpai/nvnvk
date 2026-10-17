@@ -39,17 +39,28 @@ struct StageInterface {
         /// dynamic); 0 = unknown (interface from a cache record written before this field existed)
         u32 static_end{};
     };
+    /// A buffer the shader accesses with global loads/stores through a {addr, size} entry of c[0].
     struct Ssbo {
-        u32 slot{};          ///< NVN storage buffer index; binding = kSsboBase + slot
+        enum class Source : u8 {
+            Storage, ///< NVN storage buffer `slot` (the stage's storage buffer window); binding = kSsboBase + slot
+            Uniform, ///< compute: NVN uniform buffer binding `slot` (compute uniform buffer table, read-only); binding = kGlobalUboBase + slot
+        };
+        u32 slot{};
         u32 c0_offset{};     ///< offset of its {addr, size} entry in c[0]
         bool written{};
+        Source source{Source::Storage};
+        [[nodiscard]] u32 Binding() const { return (source == Source::Uniform ? kGlobalUboBase : kSsboBase) + slot; }
     };
     struct Tex {
-        u32 slot{};          ///< NVN texture binding slot (c[2][0x20 + 8 * slot]); binding = kTexBase + slot
+        u32 slot{};          ///< NVN texture binding slot (c[2][0x20 + 8 * slot]), or the image slot when `from_image_table`
         TexType type{};      ///< the image type the shader was compiled for: the bound view must have it
         bool is_depth{};
         bool is_multisample{};
         bool is_integer{};
+        /// the texture instruction reads its handle from the image table (c[2][0x120 + 8 * slot]): it uses the IMAGE bound at `slot`
+        /// (TXQ for imageSize()); binding = kImgTexBase + slot
+        bool from_image_table{};
+        [[nodiscard]] u32 Binding() const { return (from_image_table ? kImgTexBase : kTexBase) + slot; }
     };
     struct Img {
         u32 slot{};          ///< NVN image binding slot (c[2][0x120 + 8 * slot]); binding = kImgBase + slot
@@ -117,6 +128,8 @@ void SerializeInterface(const StageInterface& iface, std::vector<u8>& out);
 [[nodiscard]] bool DeserializeInterface(std::span<const u8> in, std::size_t& offset, StageInterface& iface);
 
 /// Flag that identifies the layout/ABI of everything above in cache keys; bump when translation output changes.
-inline constexpr u32 kTranslatorAbiVersion = 2; // 2: transform feedback decorations
+/// 2: transform feedback decorations; 3: alpha test queries of fragment shaders, compute uniform buffers through c[0] (Ssbo::source),
+/// textures on image handles (Tex::from_image_table) in the serialised interface
+inline constexpr u32 kTranslatorAbiVersion = 3;
 
 } // namespace NvnVk::Shaders

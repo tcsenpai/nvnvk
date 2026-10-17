@@ -30,6 +30,35 @@ inline ShaderBytes ComputeArithmeticStore() {
     return BuildCompute(p, {8, 4, 2});
 }
 
+/// Compute (8x4x2): out[0] = u6[0x20 / 4] where u6 = NVN uniform buffer binding `slot` read with LDG through its entry of the compute
+/// uniform buffer table c[0][0x210 + 0x10 * slot] (bindings >= 5 have no hardware constant buffer in a compute launch), out = storage
+/// buffer 0.
+inline ShaderBytes ComputeUniformThroughC0(std::uint32_t slot) {
+    using namespace sass;
+    const std::uint32_t entry = NvnVk::Shaders::kC0ComputeUboTableBase + NvnVk::Shaders::kC0SsboEntrySize * slot;
+    Program p{MovCbuf(4, C(0, entry)), MovCbuf(5, C(0, entry + 4)), Ldg(0, 4, 0x20)};
+    StoreToSsbo(p, NvnVk::Shaders::C0SsboWindowBase(NvnVk::Shaders::StageSlot::Compute), 0);
+    p << Exit();
+    return BuildCompute(p, {8, 4, 2});
+}
+
+/// Compute (8x8x1): out[0] = imageSize(image slot `slot`).x, written as the compiler does it: TXQ on the image handle
+/// c[2][0x120 + 8 * slot] (Maxwell has no surface size query), out = storage buffer 0.
+inline ShaderBytes ComputeImageSizeQuery(std::uint32_t slot) {
+    using namespace sass;
+    Program p{TxqDimension(0, RZ, NvnVk::Shaders::kC2ImageBase + NvnVk::Shaders::kC2TextureStride * slot, 0x1)};
+    StoreToSsbo(p, NvnVk::Shaders::C0SsboWindowBase(NvnVk::Shaders::StageSlot::Compute), 0);
+    p << Exit();
+    return BuildCompute(p, {8, 8, 1});
+}
+
+/// Fragment: constant colour (0.25, 0.5, 0.75, 0.6) to render target 0 (the alpha test specialisation applies to it).
+inline ShaderBytes FragmentConstantColor() {
+    using namespace sass;
+    Program p{Mov32f(0, 0.25f), Mov32f(1, 0.5f), Mov32f(2, 0.75f), Mov32f(3, 0.6f), Exit()};
+    return BuildGraphics(Sph::Fragment().ColorTarget(0, 0xF), p);
+}
+
 /// Fragment: colour = texture(slot at c[2][0x20 + 8 * slot], (0.25, 0.75)) * u[0], written to render target 0.
 inline ShaderBytes FragmentTexturedColor(std::uint32_t slot) {
     using namespace sass;

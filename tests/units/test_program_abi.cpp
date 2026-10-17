@@ -206,9 +206,11 @@ TEST(ProgramHashSanity) {
 TEST(ProgramDescriptorModelConstants) {
     // --- model constants / offset mapping
     {
-        CHECK_EQ(S::kNumBindings, 73u);
+        CHECK_EQ(S::kNumBindings, 95u);
         CHECK_EQ(S::kTexBase, 33u);
         CHECK_EQ(S::kImgBase, 65u);
+        CHECK_EQ(S::kGlobalUboBase, 73u);
+        CHECK_EQ(S::kImgTexBase, 87u);
         CHECK_EQ(S::C0SsboWindowBase(S::StageSlot::Vertex), 0x110u);
         CHECK_EQ(S::C0SsboWindowBase(S::StageSlot::Fragment), 0x510u);
         CHECK_EQ(S::C0SsboWindowBase(S::StageSlot::Compute), 0x310u);
@@ -218,6 +220,17 @@ TEST(ProgramDescriptorModelConstants) {
         CHECK_EQ(S::StorageSlotFromC0Offset(S::StageSlot::Fragment, 0x514), -1);
         CHECK_EQ(S::StorageSlotFromC0Offset(S::StageSlot::Compute, 0x380), 7);
         CHECK_EQ(S::StorageSlotFromC0Offset(S::StageSlot::Compute, 0x260), -1);
+        // compute uniform buffer table (NVN driver: binding i at 0x210 + 0x10 * i, compute only)
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x210), 0);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x270), 6);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x2c0), 11);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x2e0), 13);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x2f0), -1); // only 14 NVN uniform buffer bindings
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x274), -1);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x200), -1);
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Compute, 0x310), -1); // the storage buffer window
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::TessControl, 0x210), -1); // graphics: the tess control SSBO window
+        CHECK_EQ(S::ComputeUniformSlotFromC0Offset(S::StageSlot::Vertex, 0x270), -1);
         CHECK_EQ(S::TextureSlotFromC2Offset(0x20), 0);
         CHECK_EQ(S::TextureSlotFromC2Offset(0x118), 31);
         CHECK_EQ(S::TextureSlotFromC2Offset(0x120), -1);
@@ -230,5 +243,31 @@ TEST(ProgramDescriptorModelConstants) {
             CHECK(S::StageSlotFromNvn(S::NvnStageFromSlot(slot)) == slot);
         }
         CHECK(!S::StageSlotFromNvn(6).has_value());
+    }
+    // --- compute c[0] writers: uniform buffer table entries and the work group counts
+    {
+        std::vector<u8> c0(S::kC0Size, 0xEE);
+        S::WriteC0ComputeUniformEntry(c0, 6, 0x0000001234567800ull, 0x400);
+        S::WriteC0ComputeGroupCount(c0, 22, 12, 1);
+        S::WriteC0ComputeUniformEntry(c0, S::kNumUserUbo, 0x1000, 16); // out of range: ignored
+        u32 w[4];
+        std::memcpy(w, c0.data() + 0x270, sizeof(w));
+        CHECK_EQ(w[0], 0x34567800u);
+        CHECK_EQ(w[1], 0x12u);
+        CHECK_EQ(w[2], 0x400u);
+        CHECK_EQ(w[3], 0u);
+        std::memcpy(w, c0.data() + 0x200, 12);
+        CHECK_EQ(w[0], 22u);
+        CHECK_EQ(w[1], 12u);
+        CHECK_EQ(w[2], 1u);
+        CHECK_EQ(c0[0x20c], 0xEE); // nothing else touched
+        CHECK_EQ(c0[0x2f0], 0xEE);
+        CHECK_EQ(c0[0x26f], 0xEE);
+        std::vector<u8> tiny(0x100, 0);
+        S::WriteC0ComputeGroupCount(tiny, 1, 2, 3); // too small: ignored, no overflow
+        S::WriteC0ComputeUniformEntry(tiny, 0, 0x1000, 16);
+        bool untouched = true;
+        for (u8 b : tiny) untouched = untouched && b == 0;
+        CHECK(untouched);
     }
 }

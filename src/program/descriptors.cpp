@@ -204,6 +204,14 @@ void FillC0Table(std::span<u8> c0, StageSlot stage, const StageResources& resour
             WriteC0StorageEntry(c0, stage, i, r.address, r.size);
         }
     }
+    if (stage == StageSlot::Compute) {
+        for (u32 i = 0; i < kNumUserUbo; ++i) {
+            const BufferRange& r = resources.uniform[i];
+            if (r.address != 0) {
+                WriteC0ComputeUniformEntry(c0, i, r.address, r.size);
+            }
+        }
+    }
 }
 
 DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBinding& binding,
@@ -263,6 +271,22 @@ DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBindi
     }
 
     for (const auto& ssbo : iface.ssbos) {
+        if (ssbo.source == StageInterface::Ssbo::Source::Uniform) {
+            // compute: NVN uniform buffer binding `slot` read with global loads (read-only): a storage buffer descriptor over the
+            // uniform buffer's memory, bound like a uniform buffer (exact NVN size rounded to 16 within the readable bytes)
+            const BufferRange& r = res.uniform[ssbo.slot];
+            u64 address = r.address;
+            u32 range = std::min((r.size + 15) & ~15u, std::max(r.readable, r.size));
+            if (address == 0 || range == 0) {
+                out.AddProblem(Problems::Kind::UboUnbound, kUserUboCbufBase + ssbo.slot);
+                ++out.fallbacks;
+                address = dev.zero_buffer.address;
+                range = kFallbackBufferRange;
+            }
+            PutStorage(dev, set, ssbo.Binding(), address, range);
+            ++out.writes;
+            continue;
+        }
         const BufferRange& r = res.storage[ssbo.slot];
         u64 address = r.address;
         u32 range = r.size;
@@ -272,19 +296,25 @@ DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBindi
             address = dev.sink_buffer.address; // writable scratch, never aliases real data
             range = kFallbackBufferRange;
         }
-        PutStorage(dev, set, kSsboBase + ssbo.slot, address, range);
+        PutStorage(dev, set, ssbo.Binding(), address, range);
         ++out.writes;
     }
 
     for (const auto& tex : iface.textures) {
         ResolvedTexture rt;
-        const u32 handle = res.texture_handle[tex.slot];
+        const u32 handle = TextureHandleOf(tex, res);
         bool ok = handle != 0 && resolver.TextureAs(binding.stage, handle, tex.type, rt) && rt.view && rt.sampler;
         bool mismatch = false;
         if (ok && !TypesCompatible(tex.type, rt.type)) {
             out.AddProblem(Problems::Kind::TextureTypeMismatch, tex.slot, static_cast<u32>(tex.type), static_cast<u32>(rt.type));
             ok = false;
             mismatch = true;
+        }
+        if (ok && tex.from_image_table) {
+            // the image of an image slot (storage image layout, no sampler of its own: queries and texel fetches only)
+            rt.layout = VK_IMAGE_LAYOUT_GENERAL;
+            rt.sampler = FallbackSampler(dev);
+            ok = rt.sampler != VK_NULL_HANDLE;
         }
         if (!ok) {
             if (!mismatch) {
@@ -308,7 +338,7 @@ DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBindi
             rt.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             ++out.fallbacks;
         }
-        PutCombined(dev, set, kTexBase + tex.slot, rt.sampler, rt.view, rt.layout);
+        PutCombined(dev, set, tex.Binding(), rt.sampler, rt.view, rt.layout);
         ++out.writes;
     }
 

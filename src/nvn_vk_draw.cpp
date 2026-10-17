@@ -324,11 +324,15 @@ bool StageDescriptorKey(u32 k, const Shaders::StageBinding& b, const Shaders::St
         }
     }
     for (const auto& ssbo : iface.ssbos) {
-        key.Mix(res.storage[ssbo.slot].address);
-        key.Mix(res.storage[ssbo.slot].size);
+        const Shaders::BufferRange& r =
+            ssbo.source == Shaders::StageInterface::Ssbo::Source::Uniform ? res.uniform[ssbo.slot] : res.storage[ssbo.slot];
+        key.Mix(ssbo.Binding());
+        key.Mix(r.address);
+        key.Mix(u64{r.size} | (u64{r.readable} << 32));
     }
     for (const auto& tex : iface.textures) {
-        const u32 handle = res.texture_handle[tex.slot];
+        const u32 handle = Shaders::TextureHandleOf(tex, res);
+        key.Mix(tex.Binding());
         key.Mix(handle);
         if (!handle || !pools.textures || !pools.cache) {
             continue;
@@ -893,6 +897,22 @@ bool DrawCacheVerify() {
     return DrawCacheMode() == 2;
 }
 
+/// NVNVK_ALPHA_TEST=0 turns the alpha test emulation off (fragment shaders ignore nvnColorStateSetAlphaTest, the behaviour before it
+/// existed). On by default: the function and reference become a specialisation of fragment shaders that write render target 0.
+bool AlphaTestEnabled() {
+    static const bool on = [] {
+        const char* e = ::NvnVk::GetEnv("NVNVK_ALPHA_TEST");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+/// The alpha test part of the specialisation inputs (SpecInputs::alpha_func / alpha_ref) for the bound color state.
+void SetAlphaSpec(Shaders::SpecInputs& spec, u32 alpha_func, float alpha_ref) {
+    spec.alpha_func = AlphaTestEnabled() ? alpha_func : Shaders::kNvnAlphaFuncAlways;
+    spec.alpha_ref = alpha_ref;
+}
+
 void VerifyMismatch(const char* what, u32 stage, u64 program_hash, std::size_t offset) {
     static std::atomic<u32> logged{0};
     PerfStats& perf = Perf();
@@ -1000,8 +1020,9 @@ bool Executor::PrepareSampledTextures(const ResolvedProgram& rp, bool& cacheable
         if (!b.shader || !b.iface) continue;
         const Shaders::StageResources& res = s_.resources[k];
         for (const auto& t : b.iface->textures) {
-            if (Texture* tex = lookup(res.texture_handle[t.slot])) {
-                uses.push_back({tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false});
+            if (Texture* tex = lookup(Shaders::TextureHandleOf(t, res))) {
+                // a texture instruction on an image handle uses the image in its storage layout (descriptors.cpp)
+                uses.push_back({tex, t.from_image_table ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false});
             }
         }
         for (const auto& i : b.iface->images) {
@@ -1311,8 +1332,8 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
     d.ms.alpha_to_coverage = samples != VK_SAMPLE_COUNT_1_BIT && (s.multisample.flags & Guest::MultisampleFlag::AlphaToCoverage);
     // ---- blend / write masks ----
     const bool logic = s.color_state.logic_op != static_cast<u32>(Nvn::LogicOp::COPY);
-    if (s.color_state.alpha_func != static_cast<u32>(Nvn::AlphaFunc::ALWAYS)) {
-        ReportNotImplementedFeature("nvnColorStateSetAlphaTest", "alpha test other than ALWAYS (needs shader support; the game only uses ALWAYS)");
+    if (s.color_state.alpha_func != static_cast<u32>(Nvn::AlphaFunc::ALWAYS) && !AlphaTestEnabled()) {
+        ReportNotImplementedFeature("nvnColorStateSetAlphaTest", "alpha test other than ALWAYS ignored (NVNVK_ALPHA_TEST=0)");
     }
     if (rp.has_fragment) {
         static UsageCache<10> alpha_usage;
@@ -1587,6 +1608,12 @@ void Executor::Draw(const CmdDraw& c) {
         sig.texture_epoch = s_.texture_pool ? s_.texture_pool->epoch.load(std::memory_order_acquire) : 0;
         sig.sampler_epoch = s_.sampler_pool ? s_.sampler_pool->epoch.load(std::memory_order_acquire) : 0;
         sig.layout_epoch = LayoutEpoch();
+        // the alpha test is part of the fragment shader variant: a change of function (or of the reference while a test is on)
+        // must resolve the programs again
+        sig.alpha_func = AlphaTestEnabled() ? Shaders::EncodeAlphaFunc(s_.color_state.alpha_func) : Shaders::kAlphaFuncAlways;
+        if (sig.alpha_func != Shaders::kAlphaFuncAlways) {
+            std::memcpy(&sig.alpha_ref_bits, &s_.alpha_ref, sizeof(sig.alpha_ref_bits));
+        }
         hit = draw_cache_ && draw_cache_->valid && session_.HasOpenCommandBuffer() && cmd_generation_ == session_.CmdGeneration() &&
               !depth_ro_pass_ && draw_cache_->sig == sig;
     }
@@ -1609,6 +1636,7 @@ void Executor::Draw(const CmdDraw& c) {
             Shaders::PoolBindings vpools{s_.texture_pool.get(), s_.sampler_pool.get(), nullptr};
             Shaders::PoolTextureQuery vquery{vpools, s_.resources};
             vspec.textures = &vquery;
+            SetAlphaSpec(vspec, s_.color_state.alpha_func, s_.alpha_ref);
             std::array<Shaders::ProgramPipelineState, 5> vres;
             std::array<const Program*, 5> vfor{};
             bool same = true;
@@ -1672,6 +1700,7 @@ void Executor::Draw(const CmdDraw& c) {
         Shaders::PoolBindings pools{s_.texture_pool.get(), s_.sampler_pool.get(), &dd_->pool_cache};
         Shaders::PoolTextureQuery query{pools, s_.resources};
         spec.textures = &query;
+        SetAlphaSpec(spec, s_.color_state.alpha_func, s_.alpha_ref);
         std::array<Shaders::ProgramPipelineState, 5> resolved;
         std::array<const Program*, 5> resolved_for{};
         for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
@@ -2241,7 +2270,7 @@ void Executor::RecordFrameDumpDraw(const CmdDraw& c, const ResolvedProgram& rp, 
             FrameDump::DrawInfo::Tex ti;
             ti.stage = Shaders::StageName(static_cast<StageSlot>(k));
             ti.slot = t.slot;
-            ti.handle = s_.resources[k].texture_handle[t.slot];
+            ti.handle = Shaders::TextureHandleOf(t, s_.resources[k]);
             ti.sampler = (ti.handle >> kHandleSamplerShift) & 0xFFF;
             if (s_.texture_pool && ti.handle) {
                 std::scoped_lock lock{s_.texture_pool->mutex};
@@ -2360,9 +2389,11 @@ void Executor::Do(const CmdDispatch& c) {
             return id < s_.texture_pool->entries.size() ? s_.texture_pool->entries[id].texture.lock() : nullptr;
         };
         for (const auto& t : b.iface->textures) {
-            if (auto tex = lookup(res.texture_handle[t.slot])) {
-                backing.EnsureUpToDate(*tex, cmd, session_.Scope(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                TransitionTexture(cmd, *tex, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (auto tex = lookup(Shaders::TextureHandleOf(t, res))) {
+                // a texture instruction on an image handle (imageSize) uses the image in its storage layout (descriptors.cpp)
+                const VkImageLayout layout = t.from_image_table ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                backing.EnsureUpToDate(*tex, cmd, session_.Scope(), layout);
+                TransitionTexture(cmd, *tex, layout);
                 keep_.push_back(tex);
             }
         }
@@ -2400,6 +2431,7 @@ void Executor::Do(const CmdDispatch& c) {
     }
     res.c0_address = c0.address;
     Shaders::FillC0Table(std::span<u8>(c0.cpu, Shaders::kC0Size), StageSlot::Compute, res);
+    Shaders::WriteC0ComputeGroupCount(std::span<u8>(c0.cpu, Shaders::kC0Size), c.x, c.y, c.z);
     Shaders::PoolResolver resolver(*pdev, pools);
     const auto r = Shaders::EmitStageDescriptors(*pdev, cmd, VK_PIPELINE_BIND_POINT_COMPUTE, b, res, resolver, retire);
     for (u32 i = 0; i < r.problem_count; ++i) {
