@@ -1282,8 +1282,11 @@ bool Window::PresentOnce(Texture& tex, bool repeat, u64& value) {
         }
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        blit.srcOffsets[0] = {src.x, src.y, 0};
-        blit.srcOffsets[1] = {src.x + src.width, src.y + src.height, 1};
+        // LOWER_LEFT origin (the NVN default): row 0 of the window texture is the bottom of the display (see MakeViewport in
+        // nvn_vk_draw.cpp): present it flipped.
+        const bool flip_y = Runtime::Get().device.origin_mode != Nvn::WindowOriginMode::UPPER_LEFT;
+        blit.srcOffsets[0] = {src.x, flip_y ? src.y + src.height : src.y, 0};
+        blit.srcOffsets[1] = {src.x + src.width, flip_y ? src.y : src.y + src.height, 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[0] = {dst.offset.x, dst.offset.y, 0};
         blit.dstOffsets[1] = {dst.offset.x + static_cast<s32>(dst.extent.width), dst.offset.y + static_cast<s32>(dst.extent.height), 1};

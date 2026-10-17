@@ -28,6 +28,12 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 - **Alpha test** (`nvnColorStateSetAlphaTest` + `nvnCommandBufferSetAlphaRef`, all functions): a specialisation of fragment shaders that
   write render target 0, emitted by the recompiler's `RuntimeInfo::alpha_test_*` (compare + discard). `NVNVK_ALPHA_TEST=0` turns it off.
 
+### Fixed
+
+- `LOWER_LEFT` window origin (the NVN default; the first game used `UPPER_LEFT`): NDC -1 maps to memory row 0 (unflipped viewport,
+  inverted front face, scissors not flipped) and the present blit flips the picture. Before, every offscreen pass that a later pass
+  sampled with texture coordinates came out vertically mirrored (title text upside down, scene mirrored about its centre line).
+
 ### Changed
 - Universal descriptor set layout: 95 bindings (was 73). Translator ABI version 3 (new cache directory: the first run re-translates).
 

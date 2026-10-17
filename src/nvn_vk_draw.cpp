@@ -1206,31 +1206,31 @@ VkViewport MakeViewport(const GfxState& s, const DeviceState& dev, u32 i, u32 w,
     const auto& r = s.viewports[i];
     v.x = r[0];
     v.width = r[2];
-    // NDC +y is up in NVN in both origin modes (the origin only changes how the viewport / scissor rectangles are
-    // addressed), Vulkan's is down: the viewport is always flipped (negative height). UPPER_LEFT rows count from memory
-    // row 0 (rect [y, y+h)); LOWER_LEFT rows count from the bottom ([H-y-h, H-y)).
+    // Window coordinates are memory rows in both origin modes (window y = texel row y). The modes differ in where NDC +y lands
+    // (as GL's glClipControl): UPPER_LEFT puts NDC +1 at row 0, as Vulkan with a flipped viewport (negative height);
+    // LOWER_LEFT (the NVN default, GL) puts NDC -1 at row 0: an unflipped Vulkan viewport. The display shows row 0 at the bottom
+    // for LOWER_LEFT: the present blit flips (Window::Present).
     if (dev.origin_mode == Nvn::WindowOriginMode::UPPER_LEFT) {
         v.y = r[1] + r[3];
         v.height = -r[3];
     } else {
-        v.y = static_cast<float>(h) - r[1];
-        v.height = -r[3];
+        v.y = r[1];
+        v.height = r[3];
     }
     v.minDepth = std::clamp(s.depth_ranges[i][0], 0.0f, 1.0f);
     v.maxDepth = std::clamp(s.depth_ranges[i][1], 0.0f, 1.0f);
     return v;
 }
 
-VkRect2D MakeScissor(const GfxState& s, const DeviceState& dev, u32 i, u32 w, u32 h) {
+VkRect2D MakeScissor(const GfxState& s, u32 i, u32 w, u32 h) {
     if (!s.scissor_set || i >= s.scissor_count) {
         return {{0, 0}, {w, h}};
     }
     const auto& r = s.scissors[i];
     s32 x = std::max(0, r.x);
-    s32 y = dev.origin_mode == Nvn::WindowOriginMode::UPPER_LEFT ? r.y : static_cast<s32>(h) - (r.y + r.h);
-    y = std::max(0, y);
+    s32 y = std::max(0, r.y); // window y = memory row in both origin modes (see MakeViewport)
     const s32 right = std::max(x, r.x + std::max(0, r.w));
-    s32 bottom = dev.origin_mode == Nvn::WindowOriginMode::UPPER_LEFT ? r.y + std::max(0, r.h) : static_cast<s32>(h) - r.y;
+    s32 bottom = r.y + std::max(0, r.h);
     bottom = std::max(y, bottom);
     return {{x, y}, {static_cast<u32>(right - x), static_cast<u32>(bottom - y)}};
 }
@@ -1268,8 +1268,10 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
     const Guest::PolygonStateData poly = s.polygon_valid ? s.polygon : Guest::PolygonStateData{};
     d.raster.cull = s.polygon_valid ? ToCullMode(poly.cull) : static_cast<VkCullModeFlags>(VK_CULL_MODE_NONE);
     const bool ccw = s.polygon_valid ? poly.front_face == static_cast<u32>(Nvn::FrontFace::CCW) : true;
-    // With the flipped viewport (see MakeViewport) the on-screen winding equals the NVN / GL one: no inversion.
-    d.raster.front = ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+    // NVN / GL facing is decided in NDC terms (y up). With the flipped viewport of UPPER_LEFT (see MakeViewport) the Vulkan
+    // winding equals it; the unflipped LOWER_LEFT viewport mirrors y, which reverses the winding Vulkan sees: invert.
+    const bool lower_left = device_.origin_mode != Nvn::WindowOriginMode::UPPER_LEFT;
+    d.raster.front = (ccw != lower_left) ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     d.raster.discard = s.rasterizer_discard;
     VkPolygonMode pm = VK_POLYGON_MODE_FILL;
     u32 offset_bit = static_cast<u32>(Nvn::PolygonOffsetEnable::FILL);
@@ -1415,7 +1417,7 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
     d.vp.scissor_count = d.vp.count;
     for (u32 i = 0; i < d.vp.count; ++i) {
         d.vp.viewport[i] = MakeViewport(s, device_, i, w, h);
-        d.vp.scissor[i] = MakeScissor(s, device_, i, w, h);
+        d.vp.scissor[i] = MakeScissor(s, i, w, h);
     }
 
     // ---- emission (diff against the command buffer's shadow) ----
