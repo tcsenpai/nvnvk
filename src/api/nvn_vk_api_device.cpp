@@ -411,7 +411,7 @@ std::uint32_t nvnSyncWait(std::uint64_t sync, std::uint64_t timeout_ns) {
     if (!s) {
         return static_cast<u32>(Nvn::SyncWaitResult::FAILED);
     }
-    return static_cast<u32>(s->Wait(timeout_ns));
+    return static_cast<u32>(s->WaitGuest(timeout_ns, sync));
 }
 
 // ---- EventBuilder / Event --------------------------------------------------------------------------

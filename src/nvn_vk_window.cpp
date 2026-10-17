@@ -22,6 +22,7 @@
 #include "nvn_vk_draw.h"
 #include "nvn_vk_executor.h"
 #include "nvn_vk_frame_dump.h"
+#include "nvn_vk_guest_wait.h"
 #include "nvn_vk_runtime.h"
 #include "nvn_vk_telemetry.h"
 #include "nvn_vk_usage.h"
@@ -842,6 +843,7 @@ double CpuPressureAvg10() {
 
 bool Window::Acquire(const std::shared_ptr<Sync>& sync, s32& index) {
     double acq_wait_ms = 0.0;
+    double deferred_ms = 0.0; // pacing time the guest sleeps in its kernel after this call (PaceAcquire)
     static const bool kNoAcquirePacing = ::NvnVk::GetEnv("NVNVK_NO_ACQUIRE_PACING") != nullptr; // A/B switch
     if (present_interval_ >= 1 && (ctx.create_info.frame_limit ? ctx.create_info.frame_limit() : true) &&
         !kNoAcquirePacing) {
@@ -923,8 +925,8 @@ bool Window::Acquire(const std::shared_ptr<Sync>& sync, s32& index) {
             }
         }
         const double pace_t0 = NowMs();
-        PaceAcquire(periods);
-        acq_wait_ms = NowMs() - pace_t0;
+        deferred_ms = PaceAcquire(periods);
+        acq_wait_ms = NowMs() - pace_t0 + deferred_ms;
     }
     s32 slot;
     bool pending = false;
@@ -939,7 +941,7 @@ bool Window::Acquire(const std::shared_ptr<Sync>& sync, s32& index) {
         slot = next_slot_;
         next_slot_ = (next_slot_ + 1) % active;
         if (static_cast<std::size_t>(slot) < slot_acquire_ms_.size()) {
-            slot_acquire_ms_[static_cast<std::size_t>(slot)] = NowMs();
+            slot_acquire_ms_[static_cast<std::size_t>(slot)] = NowMs() + deferred_ms; // the guest resumes after the sleep
             slot_acq_wait_ms_[static_cast<std::size_t>(slot)] = acq_wait_ms;
         }
         pending = present_pending_[static_cast<std::size_t>(slot)] != 0;
@@ -1090,7 +1092,7 @@ void Window::PaceTo(double period_count) {
     deadline_ms_ = target;
 }
 
-void Window::PaceAcquire(double period_count) {
+double Window::PaceAcquire(double period_count) {
     // The real NVN driver blocks the game's render thread in nvnWindowAcquireTexture until the display has released a
     // window buffer, i.e. at the game's present interval (a 30 fps title spends ~28 ms of every frame there: the trace of
     // the original driver, the development notes (boot_race)). This layer returns the buffer as soon as the GPU is done with it, and the
@@ -1106,22 +1108,37 @@ void Window::PaceAcquire(double period_count) {
     } else if (target < now) {
         target = now;
     }
-    if (target > now) {
-        Watchdog::BlockScope scope{"Window::Acquire: frame pacing (display release)", reinterpret_cast<u64>(this),
-                                   static_cast<u64>(target - now)};
-        while (!Watchdog::WaitsAborted()) {
-            const double left = target - NowMs();
-            if (left <= 0.0) {
-                break;
-            }
-            if (left > 0.5) {
-                std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(std::min(left - 0.4, 20.0)));
-            } else {
-                std::this_thread::yield();
-            }
+    acquire_deadline_ms_ = target;
+    if (target <= now) {
+        return 0.0;
+    }
+    // Like the real driver, block the render thread in the guest kernel when the host can do that: the other guest threads of
+    // its emulated core keep running during the wait (a host-side sleep here holds the whole core: a media library whose decoder
+    // threads share the render thread's core then decodes only between frames, falls behind its clock and drops every frame).
+    // NVNVK_GUEST_SLEEP=0: wait on the host thread (the behaviour before 0.4.0).
+    const auto& defer = ctx.create_info.defer_guest_sleep;
+    if (defer && GuestWait::SleepEnabled()) {
+        const double left = target - now;
+        if (defer(static_cast<u64>(left * 1e6))) {
+            guest_sleeps_.fetch_add(1, std::memory_order_relaxed);
+            guest_sleep_ns_.fetch_add(static_cast<u64>(left * 1e6), std::memory_order_relaxed);
+            return left;
         }
     }
-    acquire_deadline_ms_ = target;
+    Watchdog::BlockScope scope{"Window::Acquire: frame pacing (display release)", reinterpret_cast<u64>(this),
+                               static_cast<u64>(target - now)};
+    while (!Watchdog::WaitsAborted()) {
+        const double left = target - NowMs();
+        if (left <= 0.0) {
+            break;
+        }
+        if (left > 0.5) {
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(std::min(left - 0.4, 20.0)));
+        } else {
+            std::this_thread::yield();
+        }
+    }
+    return 0.0;
 }
 
 /// NVNVK_BENCH_NOPRESENT (benchmark only, default off): no swapchain acquire / vkQueuePresentKHR (see PresentOnce). "1" = always;
@@ -1721,12 +1738,13 @@ void Window::Present(s32 index, const Nvn::Rectangle* crop_snapshot, const Guest
         Telemetry::OnFrame(rec);
     }
     if ((stats_.presents & 15) == 0) {
-        char buf[768];
+        char buf[896];
         std::snprintf(buf, sizeof(buf),
                       "present path: mode %s, interval %d, %s, swapchain %ux%u%s (%llu creations), display refresh %s%.3f ms (%.2f Hz); "
                       "%llu presents, %llu repeat presents, %llu dropped, %llu suboptimal, %llu out-of-date; "
                       "per present: acquire %.3f ms, record+submit %.3f ms, vkQueuePresentKHR %.3f ms; "
-                      "%llu acquires held at the 30 fps grid by loading bursts\n",
+                      "%llu acquires held at the 30 fps grid by loading bursts; %llu acquire pacing waits slept in the guest kernel "
+                      "(%.1f ms)\n",
                       ModeName(present_mode_), interval,
                       locked ? ("vsync-locked x" + std::to_string(locked)).c_str() : (limit ? "time-paced" : "unpaced"), extent_.width,
                       extent_.height, extent_follows_layout_ ? " (follows window)" : "",
@@ -1736,7 +1754,9 @@ void Window::Present(s32 index, const Nvn::Rectangle* crop_snapshot, const Guest
                       static_cast<unsigned long long>(stats_.suboptimal), static_cast<unsigned long long>(stats_.out_of_date),
                       stats_.acquire_ms / static_cast<double>(stats_.presents), stats_.record_submit_ms / static_cast<double>(stats_.presents),
                       stats_.queue_present_ms / static_cast<double>(stats_.presents),
-                      static_cast<unsigned long long>(load_paced_acquires_.load(std::memory_order_relaxed)));
+                      static_cast<unsigned long long>(load_paced_acquires_.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(guest_sleeps_.load(std::memory_order_relaxed)),
+                      static_cast<double>(guest_sleep_ns_.load(std::memory_order_relaxed)) / 1e6);
         std::scoped_lock lock{g_report_mutex};
         g_window_report = buf;
         char pb[512];

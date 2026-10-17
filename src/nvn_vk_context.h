@@ -68,6 +68,13 @@ struct ContextCreateInfo {
     std::function<u32(u64 address, u64 size)> create_nvrm_mem_handle;
     /// Releases a handle of create_nvrm_mem_handle (nvnMemoryPoolFinalize, before the guest frees the storage).
     std::function<void(u32 handle)> free_nvrm_mem_handle;
+    /// Sleeps the calling guest thread for `ns` in the host's emulated kernel after the current NVN call returns (Host::
+    /// DeferGuestSleep); false = unsupported (the caller then waits on its own host thread). Only from a guest call. Optional.
+    std::function<bool(u64 ns)> defer_guest_sleep;
+    /// Same, then the guest repeats the current NVN call with the same arguments (Host::DeferGuestRetry). Optional.
+    std::function<bool(u64 ns)> defer_guest_retry;
+    /// Id of the calling guest thread, 0 = unknown (Host::CurrentGuestThreadId). Optional.
+    std::function<u32()> guest_thread_id;
     HostPoolStrategy host_pool_strategy = HostPoolStrategy::Auto;
     /// Test hook: every nvnQueuePresentTexture copies the presented swapchain image to host memory
     /// (Window::DebugLastPresented). Stalls the GPU; never enable outside tests.

@@ -86,8 +86,28 @@ public:
     virtual bool IsPaused() { return false; }
     /// Text for the "guest threads" section of a stall dump (guest threads, kernel view). May be empty.
     virtual std::string DescribeGuest() { return {}; }
-    /// Id of the guest thread running on the calling guest core (0 = unknown); only called when the timeline is recording.
+    /// Id of the guest thread running on the calling guest core (0 = unknown): the timeline recording, and the bookkeeping of
+    /// guest waits that DeferGuestRetry splits into several calls.
     virtual std::uint32_t CurrentGuestThreadId() { return 0; }
+
+    // ---- guest scheduling (optional) ------------------------------------------------------------------------------------
+    /// Puts the calling guest thread to sleep for `ns` nanoseconds in the host's emulated kernel right after the current NVN
+    /// call returns to the guest, so that the other guest threads of that emulated core run meanwhile (the real driver blocks
+    /// the thread in a kernel wait; a host-side sleep inside the call would hold the whole core). Called only from a guest core
+    /// thread inside Call(); several requests of one call add up. The guest observes the call returning after the sleep.
+    /// False (the default) = unsupported: the library then waits on the calling host thread instead.
+    virtual bool DeferGuestSleep(std::uint64_t ns) {
+        (void)ns;
+        return false;
+    }
+    /// Like DeferGuestSleep, but after the sleep the guest calls the same NVN function again with the same arguments instead of
+    /// returning (the current call's result is discarded). A blocking wait whose condition the library cannot meet quickly
+    /// becomes a series of short calls with kernel sleeps in between, so the waiting thread does not hold its emulated core.
+    /// The library recognises the repeated call itself (guest thread id + arguments). False (the default) = unsupported.
+    virtual bool DeferGuestRetry(std::uint64_t ns) {
+        (void)ns;
+        return false;
+    }
 
     // ---- media interop (optional) ---------------------------------------------------------------------------------------
     /// A platform memory handle (the guest OS's nvmap handle, NvRmMemHandle) that covers guest memory [address, address + size).

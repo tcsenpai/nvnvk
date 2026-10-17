@@ -4,6 +4,7 @@
 #include <chrono>
 
 #include "nvn_vk_firstuse.h"
+#include "nvn_vk_guest_wait.h"
 #include "nvn_vk_runtime.h"
 #include "nvn_vk_watchdog.h"
 
@@ -72,8 +73,7 @@ Nvn::SyncWaitResult Sync::Wait(u64 timeout_ns) {
         Watchdog::BlockScope scope{"nvnSyncWait on a sync whose fence is still queued (waiting for the replay thread)", reinterpret_cast<u64>(this),
                                    timeout_ns};
         std::unique_lock lock{mutex_};
-        const auto end = timeout_ns == ~0ull ? std::chrono::steady_clock::time_point::max()
-                                              : start + std::chrono::nanoseconds(timeout_ns);
+        const auto end = GuestWait::DeadlineAfter(start, timeout_ns); // saturates: "nearly forever" never wraps into the past
         while (!GuestFenced()) {
             if (Watchdog::WaitsAborted()) {
                 return R::FAILED;
@@ -112,6 +112,37 @@ Nvn::SyncWaitResult Sync::Wait(u64 timeout_ns) {
     case VK_TIMEOUT: return R::TIMEOUT_EXPIRED;
     default: return R::FAILED;
     }
+}
+
+bool GuestWait::SleepEnabled() {
+    static const bool on = [] {
+        const char* e = GetEnv("NVNVK_GUEST_SLEEP");
+        return !(e && e[0] == '0' && !e[1]);
+    }();
+    return on;
+}
+
+namespace {
+/// nvnSyncWait series split into several guest calls by Host::DeferGuestRetry (nvn_vk_guest_wait.h).
+GuestWait::Table g_guest_waits;
+} // namespace
+
+u64 SyncGuestWaitRetries() {
+    return g_guest_waits.Retries();
+}
+
+Nvn::SyncWaitResult Sync::WaitGuest(u64 timeout_ns, u64 sync_address) {
+    // timeout 0 = poll: one plain check, never a sleep
+    const auto& retry = ctx.create_info.defer_guest_retry;
+    const u32 thread = timeout_ns != 0 && retry && GuestWait::SleepEnabled() && ctx.create_info.guest_thread_id
+                           ? ctx.create_info.guest_thread_id()
+                           : 0;
+    if (thread == 0) {
+        return Wait(timeout_ns);
+    }
+    return GuestWait::Call(
+        g_guest_waits, thread, sync_address, timeout_ns, [&](u64 ns) { return Wait(ns); }, [&](u64 ns) { return retry(ns); },
+        [] { return GuestWait::Clock::now(); });
 }
 
 // ---- Event -----------------------------------------------------------------------------------------

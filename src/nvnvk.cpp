@@ -341,6 +341,9 @@ ContextCreateInfo MakeContextInfo(const Config& config, Host& host) {
     info.display_refresh_hz = &DisplayRefreshHz;
     info.create_nvrm_mem_handle = [](u64 address, u64 size) { return H().CreateNvRmMemHandle(address, size); };
     info.free_nvrm_mem_handle = [](u32 handle) { H().FreeNvRmMemHandle(handle); };
+    info.defer_guest_sleep = [](u64 ns) { return H().DeferGuestSleep(ns); };
+    info.defer_guest_retry = [](u64 ns) { return H().DeferGuestRetry(ns); };
+    info.guest_thread_id = [] { return H().CurrentGuestThreadId(); };
     info.preferred_device_index = config.preferred_device_index;
     info.preferred_device_name = config.preferred_device_name;
     info.enable_validation = config.enable_validation;
@@ -406,6 +409,8 @@ std::string BuildReportImpl(const char* title) {
         for (const auto& b : Watchdog::BlockTimeStats()) {
             out += fmt::format("blocked in '{}': {} times, {:.1f} ms\n", b.what, b.count, static_cast<double>(b.ns) / 1e6);
         }
+        out += fmt::format("nvnSyncWait: {} calls continued after a guest kernel sleep (Host::DeferGuestRetry)\n",
+                           SyncGuestWaitRetries());
     }
     if (g_call_profile) {
         std::vector<CalledEntry> by_time;

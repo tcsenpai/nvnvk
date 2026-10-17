@@ -409,6 +409,10 @@ public:
     void WaitFencedGuest();
     /// Blocks until fenced (up to timeout) and until the GPU reached the fence.
     Nvn::SyncWaitResult Wait(u64 timeout_ns);
+    /// nvnSyncWait from a guest thread (`sync_address`: the guest's NVNsync): Wait, but a wait that does not end within a short
+    /// host-side slice continues with kernel sleeps of the guest thread (Host::DeferGuestRetry) instead of holding its emulated
+    /// core; the guest repeats the call, recognised by thread id + sync address. Plain Wait() when the host cannot do that.
+    Nvn::SyncWaitResult WaitGuest(u64 timeout_ns, u64 sync_address);
     /// Blocks (no timeout) until a fence has been issued.
     void WaitFenced();
 private:
@@ -418,6 +422,9 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
 };
+
+/// nvnSyncWait calls that Sync::WaitGuest continued with a guest kernel sleep (cumulative; report).
+[[nodiscard]] u64 SyncGuestWaitRetries();
 
 /// nvnEvent: a 32-bit counter in a memory pool. GPU-side signals are applied when the GPU reaches them
 /// (host operation), CPU signals immediately; waits block on the counter.
@@ -549,8 +556,9 @@ private:
     void JoinFeedbackThread();
     void PublishTelemetryMeta();
     void QuerySurfaceTimingCaps(bool& pt_supported, VkPresentStageFlagsEXT& stages, bool& pw_supported, bool& id_supported);
-    /// Guest-side frame pacing of nvnWindowAcquireTexture (see Window::Acquire).
-    void PaceAcquire(double period_count);
+    /// Guest-side frame pacing of nvnWindowAcquireTexture (see Window::Acquire). Returns the milliseconds the guest thread
+    /// sleeps in its kernel after the call (Host::DeferGuestSleep), 0 when the wait happened here.
+    double PaceAcquire(double period_count);
 
     u64 native_window_{};
     VkSurfaceKHR surface_{};
@@ -594,6 +602,8 @@ private:
     u64 load_rate_stamp_{};                ///<   Runtime::ObjectCreations() at its start
     double load_hold_until_ms_{};          ///<   the acquire grid stays at the 30 fps one until this time
     std::atomic<u64> load_paced_acquires_{0}; ///< Acquire calls held at the 30 fps grid by the loading-burst detector
+    std::atomic<u64> guest_sleeps_{0};        ///< acquire pacing waits the guest slept in its kernel (PaceAcquire)
+    std::atomic<u64> guest_sleep_ns_{0};      ///<   their total length
     bool refresh_learned_{};
     bool refresh_from_hint_{};
     bool extent_follows_layout_{};         ///< the surface has no fixed currentExtent (Wayland): the swapchain follows the window
