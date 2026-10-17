@@ -155,7 +155,7 @@ The game was checked to never memcpy or hand-build these structs: **0 uses of a 
 
 The reconstructed NVN 53.105 headers describe struct sizes, and the layer's generated `nvn_types.h` carries them. **The NVN build the supported game links is different**: many structs are *smaller* than the header says, one is *bigger*. The game allocates exactly what its own SDK needs. If the layer wrote the header-sized layout into a game-sized struct, it would overwrite the neighbours. That happened early in development: a texture view was stored as 0x24 bytes inside what is really a 0x10-byte struct kept in 32-byte records of a view cache; the corrupted neighbour made the game abort at start-up after 57 397 hook calls and no presents **[measured: reproduced by temporarily re-enabling the old write]**. The same class of bug had already hit the sampler builder (a 0x50-byte layout over a 0x40-byte stack slot).
 
-The rule that came out of it, enforced in code: **no handler reads or writes the body of an NVN object, builder, state or view** (`Api::G<T>`, plain guest-memory access, is `static_assert`ed to refuse these types). The only guest memory handlers touch are *parameters* passed by pointer (copy regions, colours, counter data, handle and pointer arrays, out values with their documented ABI size).
+The rule that came out of it, enforced in code: **no handler reads or writes the body of an NVN object, state or view, and a builder body only within its measured real extent** (see "Builder state" below) (`Api::G<T>`, plain guest-memory access, is `static_assert`ed to refuse these types). The only guest memory handlers touch are *parameters* passed by pointer (copy regions, colours, counter data, handle and pointer arrays, out values with their documented ABI size).
 
 The table below is `kGuestTypes` in `nvn_vk_real_sizes.h`. `extent` is the highest byte the **real driver** reads or writes through a pointer to that struct, found by a static scan of the real implementation. It is a **lower bound** of the real size: every game allocation is at least that big, none is guaranteed bigger. Header sizes are the reconstructed 53.105 values.
 
@@ -177,9 +177,20 @@ The table below is `kGuestTypes` in `nvn_vk_real_sizes.h`. `extent` is the highe
 | `NVNsamplerBuilder` | 0x60 | 0x30 | | `NVNvertexAttribState` | 0x4 | 0x4 |
 | `NVNtexturePool` | 0x20 | 0x20 | | `NVNvertexStreamState` | 0x8 | 0x8 |
 
-Caveats **[inferred]**: the extents were measured against the build of the one game that has been run on the layer. A different game, or a different SDK version, may differ. The extents are only used by the debug canary and these docs; the layer's correctness does not depend on the numbers because it never touches the bodies.
+The extents were measured on two NVN drivers (two SDK versions, among them NVN 16.2.0) and the builder extents are identical in both; object extents differ slightly (`NVNqueue` 0x1780 in 16.2.0). A different SDK may differ **[inferred]**.
 
-**Canary mode** (`NVNVK_CANARY=1`): at creation (`SetDefaults` or `Initialize`) the first `extent` bytes of the guest struct are filled with a recognisable pattern; every later NVN call that receives the struct verifies it. A difference is reported once per (type, function) as `CANARY: guest code modified the body of NVNxxx at ... (+a..+b)`: the game poked a field, copied or memset the struct, or is corrupting memory. A summary is logged at shutdown. Costs nothing when off.
+### Builder state: side tables or inside the guest builder
+
+Builders are values to the game. A game built on nn::gfx was seen to `memcpy` a configured `NVNtextureBuilder` into a stack temporary, change its size there, copy it again and initialise the texture from the last copy (59 of 2155 texture initialisations in a 136 s trace, among them the 1920x1080 render targets); the same game copies its queue builder. A side table keyed by the guest address cannot follow that: the copy is "unknown" and the texture gets format NONE. The real driver keeps the state in the struct, so a copy just works.
+
+The layer therefore has two modes (`nvn_vk_builder_state.h`):
+
+* **body** (default when the NVN SDK has measured builder extents, `kMeasuredBuilderSdks`): the device, queue, memory pool, buffer, texture and sampler builders keep their complete state *inside* the guest struct, in the layer's own encoding (`nvn_vk_builder_codec.h`: 4-byte header `{u16 0x564B, u8 version, u8 type}` + the fields). Each encoding is `static_assert`ed to fit the type's real extent (texture builder 97 of 0x68 bytes, sampler builder 47 of 0x30, queue builder 49 of 0x3c), so the layer never writes a byte the real driver would not write. `SetDefaults` keeps the device of an earlier `SetDevice` (as the real driver); a builder used without a valid header (hand-built, or never set to defaults) is reported once per function and served with zero values. The host tells the layer the SDK in `Config::nvn_sdk_version` (nvn-native reads `NintendoSDK_NVN-<x_y_z>` from the guest's nnSdk module).
+* **sidetable**: the previous behaviour, host copies keyed by the address; used for SDKs without measured extents.
+
+`NVNVK_BUILDER_STATE=sidetable|body|auto` overrides (body on an unmeasured SDK is logged as a warning). Window and event builders (state larger than the real struct), the eight state objects and texture views (4 to 0x18 bytes: no room for a header; never copied by the games seen) always use side tables. In body mode the canary covers the bytes between the encoding and the extent.
+
+**Canary mode** (`NVNVK_CANARY=1`): at creation (`SetDefaults` or `Initialize`) the first `extent` bytes of the guest struct (for a builder in body mode: the bytes after the encoding) are filled with a recognisable pattern; every later NVN call that receives the struct verifies it. A difference is reported once per (type, function) as `CANARY: guest code modified the body of NVNxxx at ... (+a..+b)`: the game poked a field, copied or memset the struct, or is corrupting memory. A summary is logged at shutdown. Costs nothing when off.
 
 ### Structs the layer *does* read
 

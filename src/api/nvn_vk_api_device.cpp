@@ -21,20 +21,20 @@ void nvnDeviceBuilderSetDefaults(std::uint64_t builder) {
 }
 
 void nvnDeviceBuilderSetFlags(std::uint64_t builder, std::int32_t flags) {
-    if (auto* b = S<Guest::DeviceBuilderData>(builder, __func__)) {
+    if (auto b = S<Guest::DeviceBuilderData>(builder, __func__)) {
         b->flags = static_cast<u32>(flags);
     }
 }
 
 std::int32_t nvnDeviceBuilderGetFlags(std::uint64_t builder) {
-    const auto* b = S<Guest::DeviceBuilderData>(builder, __func__);
+    const auto b = S<Guest::DeviceBuilderData>(builder, __func__);
     return b ? static_cast<std::int32_t>(b->flags) : 0;
 }
 
 // ---- Device ----------------------------------------------------------------------------------------
 
 bool nvnDeviceInitialize(std::uint64_t device, std::uint64_t builder) {
-    const auto* b = S<Guest::DeviceBuilderData>(builder, __func__);
+    const auto b = S<Guest::DeviceBuilderData>(builder, __func__);
     if (!b) {
         return false;
     }
@@ -142,22 +142,22 @@ void nvnDeviceFinalizeCommandHandle(std::uint64_t, std::uint64_t handle) {
 // ---- QueueBuilder ----------------------------------------------------------------------------------
 
 void nvnQueueBuilderSetDefaults(std::uint64_t builder) {
-    if (auto* b = SD<Guest::QueueBuilderData>(builder, __func__)) {
+    if (auto b = SD<Guest::QueueBuilderData>(builder, __func__)) {
         b->priority = 100; // real SetDefaults: str w8(=100), [builder+56]; the sizes stay unset (device defaults)
     }
 }
 
 void nvnQueueBuilderSetDevice(std::uint64_t builder, std::uint64_t device) {
-    if (auto* b = SDev<Guest::QueueBuilderData>(builder, __func__)) b->device = device;
+    if (auto b = SDev<Guest::QueueBuilderData>(builder, __func__)) b->device = device;
 }
 
 #define QUEUE_BUILDER_SET(fn, field, type)                                                          \
     void fn(std::uint64_t builder, type value) {                                                    \
-        if (auto* b = S<Guest::QueueBuilderData>(builder, #fn)) b->field = value;                   \
+        if (auto b = S<Guest::QueueBuilderData>(builder, #fn)) b->field = value;                   \
     }
 #define QUEUE_BUILDER_SET_SIZE(fn, field, bit)                                                      \
     void fn(std::uint64_t builder, std::uint64_t value) {                                           \
-        if (auto* b = S<Guest::QueueBuilderData>(builder, #fn)) {                                  \
+        if (auto b = S<Guest::QueueBuilderData>(builder, #fn)) {                                  \
             b->field = static_cast<u32>(value);                                                     \
             b->set_mask |= Guest::QueueSet::bit;                                                    \
         }                                                                                           \
@@ -172,7 +172,7 @@ QUEUE_BUILDER_SET(nvnQueueBuilderSetQueuePriority, priority, std::uint32_t)
 #undef QUEUE_BUILDER_SET_SIZE
 
 void nvnQueueBuilderSetQueueMemory(std::uint64_t builder, std::uint64_t memory, std::uint64_t size) {
-    if (auto* b = S<Guest::QueueBuilderData>(builder, __func__)) {
+    if (auto b = S<Guest::QueueBuilderData>(builder, __func__)) {
         b->queue_memory = memory;
         b->queue_memory_size = static_cast<u32>(size);
     }
@@ -182,7 +182,7 @@ void nvnQueueBuilderSetQueueMemory(std::uint64_t builder, std::uint64_t memory, 
 // (0 when unset).
 #define QUEUE_BUILDER_GET_SIZE(fn, field, bit)                                                      \
     bool fn(std::uint64_t builder, std::uint64_t out) {                                             \
-        const auto* b = S<Guest::QueueBuilderData>(builder, #fn);                                  \
+        const auto b = S<Guest::QueueBuilderData>(builder, #fn);                                  \
         if (!b) return false;                                                                       \
         StoreOut<s32>(out, static_cast<s32>(b->field), #fn);                                        \
         return (b->set_mask & Guest::QueueSet::bit) != 0;                                           \
@@ -194,29 +194,29 @@ QUEUE_BUILDER_GET_SIZE(nvnQueueBuilderGetCommandFlushThreshold, command_flush_th
 #undef QUEUE_BUILDER_GET_SIZE
 
 std::uint64_t nvnQueueBuilderGetDevice(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     return b ? b->device : 0;
 }
 
 std::int32_t nvnQueueBuilderGetFlags(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     return b ? static_cast<s32>(b->flags) : 0;
 }
 
 std::uint64_t nvnQueueBuilderGetMemory(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     return b ? b->queue_memory : 0;
 }
 
 std::int32_t nvnQueueBuilderGetMemorySize(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     return b ? static_cast<s32>(b->queue_memory_size) : 0;
 }
 
 // The queue memory the game must supply: command + control + AlignUp(fixed + compute scratch, 4096); formula decoded
 // from the real driver (TextureLayout::QueueMemorySize), unset sizes use the device defaults like the real code.
 std::uint64_t nvnQueueBuilderGetQueueMemorySize(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     if (!b) return 0;
     namespace DeviceConstantsNX = Nvn::DeviceConstantsNX;
     const u32 command = (b->set_mask & Guest::QueueSet::Command) ? b->command_memory_size
@@ -234,7 +234,7 @@ std::uint64_t nvnQueueBuilderGetQueueMemorySize(std::uint64_t builder) {
 }
 
 std::uint32_t nvnQueueBuilderGetQueuePriority(std::uint64_t builder) {
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     return b ? b->priority : 0;
 }
 
@@ -242,7 +242,7 @@ std::uint32_t nvnQueueBuilderGetQueuePriority(std::uint64_t builder) {
 
 bool nvnQueueInitialize(std::uint64_t queue, std::uint64_t builder) { // @note: one VkQueue serves all NVN queues; queue memory sizes are ignored
     Context* ctx = Ctx(__func__);
-    const auto* b = S<Guest::QueueBuilderData>(builder, __func__);
+    const auto b = S<Guest::QueueBuilderData>(builder, __func__);
     if (!ctx || !b) {
         return false;
     }

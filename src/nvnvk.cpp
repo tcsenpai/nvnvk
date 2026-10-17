@@ -28,6 +28,7 @@
 
 #include "catalog/nvn_dispatch.h"
 #include "nvn_vk_api.h"
+#include "nvn_vk_builder_state.h"
 #include "nvn_vk_canary.h"
 #include "nvn_vk_firstuse.h"
 #include "nvn_vk_guest_memory.h"
@@ -683,6 +684,7 @@ bool Initialize(const Config& config, Host& host) {
         g_trace_file = std::fopen(tf && *tf ? tf : StatePath("nvn_native_trace.txt").c_str(), "wb");
     }
     g_call_profile = GetEnv("NVNVK_CALL_PROFILE") != nullptr;
+    BuilderState::Configure(config.nvn_sdk_version);
     g_timeline_on = Timeline::Enabled();
     g_catalog = GetCatalog().data();
     for (std::size_t i = 0; i < kNvnApiCount; ++i) {

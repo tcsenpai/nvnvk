@@ -33,6 +33,7 @@ set(NVN_TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 include(${NVNVK_SRC_DIR}/texture/texture_sources.cmake)
 set(NVN_TEST_LEAN_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_builder_codec.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
@@ -97,7 +98,8 @@ set(NVN_CPU_ONLY_TESTS
     units/test_tic_tsc.cpp
     units/test_write_tracker_many.cpp
     units/test_layout_reference.cpp
-    units/test_program_abi.cpp)
+    units/test_program_abi.cpp
+    units/test_builder_codec.cpp)
 # translator tests: synthetic SASS (support/sass_assembler.h) + the optional developer-only dump test
 list(APPEND NVN_CPU_ONLY_TESTS
     units/test_translator_sass.cpp

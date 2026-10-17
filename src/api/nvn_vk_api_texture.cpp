@@ -40,7 +40,7 @@ std::shared_ptr<Texture> Tex(std::uint64_t addr, const char* fn) {
 // ---- TextureBuilder --------------------------------------------------------------------------------
 
 void nvnTextureBuilderSetDefaults(std::uint64_t builder) {
-    if (auto* b = SD<TB>(builder, __func__)) {
+    if (auto b = SD<TB>(builder, __func__)) {
         b->width = b->height = b->depth = 1;
         b->levels = 1;
         b->target = static_cast<u32>(Nvn::TextureTarget::_2D);
@@ -53,11 +53,11 @@ void nvnTextureBuilderSetDefaults(std::uint64_t builder) {
 
 #define TB_SET(fn, field, type)                                                                     \
     void fn(std::uint64_t builder, type value) {                                                    \
-        if (auto* b = S<TB>(builder, #fn)) b->field = value;                                       \
+        if (auto b = S<TB>(builder, #fn)) b->field = value;                                       \
     }
 #define TB_GET(fn, field, type)                                                                     \
     type fn(std::uint64_t builder) {                                                                \
-        const auto* b = S<TB>(builder, #fn);                                                        \
+        const auto b = S<TB>(builder, #fn);                                                        \
         return b ? static_cast<type>(b->field) : static_cast<type>(0);                              \
     }
 TB_SET(nvnTextureBuilderSetWidth, width, std::int32_t)
@@ -91,11 +91,11 @@ TB_GET(nvnTextureBuilderGetMemoryOffset, offset, std::int64_t)
 #undef TB_GET
 
 void nvnTextureBuilderSetDevice(std::uint64_t builder, std::uint64_t device) {
-    if (auto* b = SDev<TB>(builder, __func__)) b->device = device;
+    if (auto b = SDev<TB>(builder, __func__)) b->device = device;
 }
 
 void nvnTextureBuilderSetSize1D(std::uint64_t builder, std::int32_t width) {
-    if (auto* b = S<TB>(builder, __func__)) {
+    if (auto b = S<TB>(builder, __func__)) {
         b->width = width;
         b->height = 1;
         b->depth = 1;
@@ -103,7 +103,7 @@ void nvnTextureBuilderSetSize1D(std::uint64_t builder, std::int32_t width) {
 }
 
 void nvnTextureBuilderSetSize2D(std::uint64_t builder, std::int32_t width, std::int32_t height) {
-    if (auto* b = S<TB>(builder, __func__)) {
+    if (auto b = S<TB>(builder, __func__)) {
         b->width = width;
         b->height = height;
         b->depth = 1;
@@ -111,7 +111,7 @@ void nvnTextureBuilderSetSize2D(std::uint64_t builder, std::int32_t width, std::
 }
 
 void nvnTextureBuilderSetSize3D(std::uint64_t builder, std::int32_t width, std::int32_t height, std::int32_t depth) {
-    if (auto* b = S<TB>(builder, __func__)) {
+    if (auto b = S<TB>(builder, __func__)) {
         b->width = width;
         b->height = height;
         b->depth = depth;
@@ -119,14 +119,14 @@ void nvnTextureBuilderSetSize3D(std::uint64_t builder, std::int32_t width, std::
 }
 
 void nvnTextureBuilderSetStorage(std::uint64_t builder, std::uint64_t pool, std::int64_t offset) {
-    if (auto* b = S<TB>(builder, __func__)) {
+    if (auto b = S<TB>(builder, __func__)) {
         b->pool = pool;
         b->offset = offset;
     }
 }
 
 void nvnTextureBuilderSetSwizzle(std::uint64_t builder, std::uint32_t r, std::uint32_t g, std::uint32_t bl, std::uint32_t a) {
-    if (auto* b = S<TB>(builder, __func__)) {
+    if (auto b = S<TB>(builder, __func__)) {
         b->swizzle[0] = static_cast<u8>(r);
         b->swizzle[1] = static_cast<u8>(g);
         b->swizzle[2] = static_cast<u8>(bl);
@@ -135,7 +135,7 @@ void nvnTextureBuilderSetSwizzle(std::uint64_t builder, std::uint32_t r, std::ui
 }
 
 void nvnTextureBuilderGetSwizzle(std::uint64_t builder, std::uint64_t r, std::uint64_t g, std::uint64_t bl, std::uint64_t a) {
-    if (const auto* b = S<TB>(builder, __func__)) {
+    if (const auto b = S<TB>(builder, __func__)) {
         StoreOut<u32>(r, b->swizzle[0], __func__);
         StoreOut<u32>(g, b->swizzle[1], __func__);
         StoreOut<u32>(bl, b->swizzle[2], __func__);
@@ -144,7 +144,7 @@ void nvnTextureBuilderGetSwizzle(std::uint64_t builder, std::uint64_t r, std::ui
 }
 
 void nvnTextureBuilderSetPackagedTextureLayout(std::uint64_t builder, std::uint64_t layout) {
-    auto* b = S<TB>(builder, __func__);
+    auto b = S<TB>(builder, __func__);
     const auto* l = G<Nvn::PackagedTextureLayout>(layout, __func__);
     if (b && l) {
         std::memcpy(b->packaged_layout, l->layout, sizeof(b->packaged_layout));
@@ -153,7 +153,7 @@ void nvnTextureBuilderSetPackagedTextureLayout(std::uint64_t builder, std::uint6
 }
 
 bool nvnTextureBuilderGetPackagedTextureLayout(std::uint64_t builder, std::uint64_t layout) {
-    const auto* b = S<TB>(builder, __func__);
+    const auto b = S<TB>(builder, __func__);
     auto* l = G<Nvn::PackagedTextureLayout>(layout, __func__);
     if (!b || !l || !b->has_packaged_layout) {
         return false;
@@ -163,7 +163,7 @@ bool nvnTextureBuilderGetPackagedTextureLayout(std::uint64_t builder, std::uint6
 }
 
 std::uint64_t nvnTextureBuilderGetStorageSize(std::uint64_t builder) {
-    const auto* b = S<TB>(builder, __func__);
+    const auto b = S<TB>(builder, __func__);
     if (!b) {
         return 0;
     }
@@ -171,7 +171,7 @@ std::uint64_t nvnTextureBuilderGetStorageSize(std::uint64_t builder) {
 }
 
 std::uint64_t nvnTextureBuilderGetStorageAlignment(std::uint64_t builder) {
-    const auto* b = S<TB>(builder, __func__);
+    const auto b = S<TB>(builder, __func__);
     if (!b) {
         return 0;
     }
@@ -182,7 +182,7 @@ std::uint64_t nvnTextureBuilderGetStorageAlignment(std::uint64_t builder) {
 
 bool nvnTextureInitialize(std::uint64_t texture, std::uint64_t builder) {
     Context* ctx = Ctx(__func__);
-    const auto* b = S<TB>(builder, __func__);
+    const auto b = S<TB>(builder, __func__);
     if (!ctx || !b) {
         return false;
     }
@@ -484,7 +484,7 @@ namespace {
 using SB = Guest::SamplerBuilderData;
 
 void SetBorder(std::uint64_t builder, std::uint64_t color, u32 kind, const char* fn) {
-    auto* b = S<SB>(builder, fn);
+    auto b = S<SB>(builder, fn);
     const auto* c = G<u32[4]>(color, fn);
     if (b && c) {
         b->border_kind = static_cast<u8>(kind);
@@ -504,7 +504,7 @@ std::shared_ptr<Sampler> Smp(std::uint64_t addr, const char* fn) {
 } // namespace
 
 void nvnSamplerBuilderSetDefaults(std::uint64_t builder) {
-    if (auto* b = SD<SB>(builder, __func__)) {
+    if (auto b = SD<SB>(builder, __func__)) {
         b->min_filter = static_cast<u8>(Nvn::MinFilter::NEAREST_MIPMAP_LINEAR);
         b->mag_filter = static_cast<u8>(Nvn::MagFilter::LINEAR);
         for (u8& w : b->wrap) w = static_cast<u8>(Nvn::WrapMode::REPEAT);
@@ -521,14 +521,14 @@ void nvnSamplerBuilderSetDevice(std::uint64_t builder, std::uint64_t device) {
 }
 
 void nvnSamplerBuilderSetMinMagFilter(std::uint64_t builder, std::uint32_t min, std::uint32_t mag) {
-    if (auto* b = S<SB>(builder, __func__)) {
+    if (auto b = S<SB>(builder, __func__)) {
         b->min_filter = static_cast<u8>(min);
         b->mag_filter = static_cast<u8>(mag);
     }
 }
 
 void nvnSamplerBuilderSetWrapMode(std::uint64_t builder, std::uint32_t s, std::uint32_t t, std::uint32_t r) {
-    if (auto* b = S<SB>(builder, __func__)) {
+    if (auto b = S<SB>(builder, __func__)) {
         b->wrap[0] = static_cast<u8>(s);
         b->wrap[1] = static_cast<u8>(t);
         b->wrap[2] = static_cast<u8>(r);
@@ -536,22 +536,22 @@ void nvnSamplerBuilderSetWrapMode(std::uint64_t builder, std::uint32_t s, std::u
 }
 
 void nvnSamplerBuilderSetLodClamp(std::uint64_t builder, float min, float max) {
-    if (auto* b = S<SB>(builder, __func__)) {
+    if (auto b = S<SB>(builder, __func__)) {
         b->lod_min = min;
         b->lod_max = max;
     }
 }
 
 void nvnSamplerBuilderSetLodBias(std::uint64_t builder, float bias) {
-    if (auto* b = S<SB>(builder, __func__)) b->lod_bias = bias;
+    if (auto b = S<SB>(builder, __func__)) b->lod_bias = bias;
 }
 
 void nvnSamplerBuilderSetLodSnap(std::uint64_t builder, float snap) {
-    if (auto* b = S<SB>(builder, __func__)) b->lod_snap = snap;
+    if (auto b = S<SB>(builder, __func__)) b->lod_snap = snap;
 }
 
 void nvnSamplerBuilderSetCompare(std::uint64_t builder, std::uint32_t mode, std::uint32_t func) {
-    if (auto* b = S<SB>(builder, __func__)) {
+    if (auto b = S<SB>(builder, __func__)) {
         b->compare_mode = static_cast<u8>(mode);
         b->compare_func = static_cast<u8>(func);
     }
@@ -570,11 +570,11 @@ void nvnSamplerBuilderSetBorderColorui(std::uint64_t builder, std::uint64_t colo
 }
 
 void nvnSamplerBuilderSetMaxAnisotropy(std::uint64_t builder, float aniso) {
-    if (auto* b = S<SB>(builder, __func__)) b->max_anisotropy = aniso;
+    if (auto b = S<SB>(builder, __func__)) b->max_anisotropy = aniso;
 }
 
 void nvnSamplerBuilderSetReductionFilter(std::uint64_t builder, std::uint32_t filter) {
-    if (auto* b = S<SB>(builder, __func__)) b->reduction = static_cast<u8>(filter);
+    if (auto b = S<SB>(builder, __func__)) b->reduction = static_cast<u8>(filter);
 }
 
 std::uint64_t nvnSamplerBuilderGetDevice(std::uint64_t builder) {
@@ -582,14 +582,14 @@ std::uint64_t nvnSamplerBuilderGetDevice(std::uint64_t builder) {
 }
 
 void nvnSamplerBuilderGetMinMagFilter(std::uint64_t builder, std::uint64_t min, std::uint64_t mag) {
-    if (const auto* b = S<SB>(builder, __func__)) {
+    if (const auto b = S<SB>(builder, __func__)) {
         StoreOut<u32>(min, b->min_filter, __func__);
         StoreOut<u32>(mag, b->mag_filter, __func__);
     }
 }
 
 void nvnSamplerBuilderGetWrapMode(std::uint64_t builder, std::uint64_t s, std::uint64_t t, std::uint64_t r) {
-    if (const auto* b = S<SB>(builder, __func__)) {
+    if (const auto b = S<SB>(builder, __func__)) {
         StoreOut<u32>(s, b->wrap[0], __func__);
         StoreOut<u32>(t, b->wrap[1], __func__);
         StoreOut<u32>(r, b->wrap[2], __func__);
@@ -597,54 +597,57 @@ void nvnSamplerBuilderGetWrapMode(std::uint64_t builder, std::uint64_t s, std::u
 }
 
 void nvnSamplerBuilderGetLodClamp(std::uint64_t builder, std::uint64_t min, std::uint64_t max) {
-    if (const auto* b = S<SB>(builder, __func__)) {
+    if (const auto b = S<SB>(builder, __func__)) {
         StoreOut<float>(min, b->lod_min, __func__);
         StoreOut<float>(max, b->lod_max, __func__);
     }
 }
 
 float nvnSamplerBuilderGetLodBias(std::uint64_t builder) {
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     return b ? b->lod_bias : 0.0f;
 }
 
 float nvnSamplerBuilderGetLodSnap(std::uint64_t builder) {
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     return b ? b->lod_snap : 0.0f;
 }
 
 void nvnSamplerBuilderGetCompare(std::uint64_t builder, std::uint64_t mode, std::uint64_t func) {
-    if (const auto* b = S<SB>(builder, __func__)) {
+    if (const auto b = S<SB>(builder, __func__)) {
         StoreOut<u32>(mode, b->compare_mode, __func__);
         StoreOut<u32>(func, b->compare_func, __func__);
     }
 }
 
 void nvnSamplerBuilderGetBorderColor(std::uint64_t builder, std::uint64_t out) {
-    GetBorder(S<SB>(builder, __func__), out, __func__);
+    const auto b = S<SB>(builder, __func__);
+    GetBorder(b ? &*b : nullptr, out, __func__);
 }
 
 void nvnSamplerBuilderGetBorderColori(std::uint64_t builder, std::uint64_t out) {
-    GetBorder(S<SB>(builder, __func__), out, __func__);
+    const auto b = S<SB>(builder, __func__);
+    GetBorder(b ? &*b : nullptr, out, __func__);
 }
 
 void nvnSamplerBuilderGetBorderColorui(std::uint64_t builder, std::uint64_t out) {
-    GetBorder(S<SB>(builder, __func__), out, __func__);
+    const auto b = S<SB>(builder, __func__);
+    GetBorder(b ? &*b : nullptr, out, __func__);
 }
 
 float nvnSamplerBuilderGetMaxAnisotropy(std::uint64_t builder) {
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     return b ? b->max_anisotropy : 0.0f;
 }
 
 std::uint32_t nvnSamplerBuilderGetReductionFilter(std::uint64_t builder) {
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     return b ? b->reduction : 0;
 }
 
 bool nvnSamplerInitialize(std::uint64_t sampler, std::uint64_t builder) {
     Context* ctx = Ctx(__func__);
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     if (!ctx || !b) return false;
     auto s = Sampler::Create(*ctx, *b);
     if (!s) return false;
@@ -818,7 +821,7 @@ void nvnSamplerPoolRegisterSampler(std::uint64_t pool, std::int32_t id, std::uin
 void nvnSamplerPoolRegisterSamplerBuilder(std::uint64_t pool, std::int32_t id, std::uint64_t builder) {
     Context* ctx = Ctx(__func__);
     auto p = Need(RT().sampler_pools, pool, __func__, "sampler pool");
-    const auto* b = S<SB>(builder, __func__);
+    const auto b = S<SB>(builder, __func__);
     if (!ctx || !p || !b) return;
     if (id < 0 || static_cast<std::size_t>(id) >= p->entries.size()) {
         NVNVK_LOG_ERROR("nvnSamplerPoolRegisterSamplerBuilder: id %d out of range (pool has %zu)", id, p->entries.size());

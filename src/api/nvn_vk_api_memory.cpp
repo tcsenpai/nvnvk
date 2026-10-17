@@ -10,47 +10,47 @@ namespace NvnVk::Api {
 // ---- MemoryPoolBuilder -----------------------------------------------------------------------------
 
 void nvnMemoryPoolBuilderSetDefaults(std::uint64_t builder) {
-    if (auto* b = SD<Guest::MemoryPoolBuilderData>(builder, __func__)) {
+    if (auto b = SD<Guest::MemoryPoolBuilderData>(builder, __func__)) {
         b->flags = static_cast<u32>(Nvn::MemoryPoolFlags::CPU_UNCACHED) | static_cast<u32>(Nvn::MemoryPoolFlags::GPU_CACHED);
     }
 }
 
 void nvnMemoryPoolBuilderSetDevice(std::uint64_t builder, std::uint64_t device) {
-    if (auto* b = SDev<Guest::MemoryPoolBuilderData>(builder, __func__)) {
+    if (auto b = SDev<Guest::MemoryPoolBuilderData>(builder, __func__)) {
         b->device = device;
     }
 }
 
 void nvnMemoryPoolBuilderSetFlags(std::uint64_t builder, std::int32_t flags) {
-    if (auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__)) {
+    if (auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__)) {
         b->flags = static_cast<u32>(flags);
     }
 }
 
 void nvnMemoryPoolBuilderSetStorage(std::uint64_t builder, std::uint64_t memory, std::uint64_t size) {
-    if (auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__)) {
+    if (auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__)) {
         b->storage = memory;
         b->size = size;
     }
 }
 
 std::uint64_t nvnMemoryPoolBuilderGetDevice(std::uint64_t builder) {
-    const auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
+    const auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
     return b ? b->device : 0;
 }
 
 std::uint32_t nvnMemoryPoolBuilderGetFlags(std::uint64_t builder) {
-    const auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
+    const auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
     return b ? b->flags : 0;
 }
 
 std::uint64_t nvnMemoryPoolBuilderGetMemory(std::uint64_t builder) {
-    const auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
+    const auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
     return b ? b->storage : 0;
 }
 
 std::uint64_t nvnMemoryPoolBuilderGetSize(std::uint64_t builder) {
-    const auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
+    const auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
     return b ? b->size : 0;
 }
 
@@ -58,7 +58,7 @@ std::uint64_t nvnMemoryPoolBuilderGetSize(std::uint64_t builder) {
 
 bool nvnMemoryPoolInitialize(std::uint64_t pool, std::uint64_t builder) {
     Context* ctx = Ctx(__func__);
-    const auto* b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
+    const auto b = S<Guest::MemoryPoolBuilderData>(builder, __func__);
     if (!ctx || !b) {
         return false;
     }
@@ -130,13 +130,13 @@ void nvnBufferBuilderSetDefaults(std::uint64_t builder) {
 }
 
 void nvnBufferBuilderSetDevice(std::uint64_t builder, std::uint64_t device) {
-    if (auto* b = SDev<Guest::BufferBuilderData>(builder, __func__)) {
+    if (auto b = SDev<Guest::BufferBuilderData>(builder, __func__)) {
         b->device = device;
     }
 }
 
 void nvnBufferBuilderSetStorage(std::uint64_t builder, std::uint64_t pool, std::int64_t offset, std::uint64_t size) {
-    if (auto* b = S<Guest::BufferBuilderData>(builder, __func__)) {
+    if (auto b = S<Guest::BufferBuilderData>(builder, __func__)) {
         b->pool = pool;
         b->offset = offset;
         b->size = size;
@@ -144,29 +144,29 @@ void nvnBufferBuilderSetStorage(std::uint64_t builder, std::uint64_t pool, std::
 }
 
 std::uint64_t nvnBufferBuilderGetDevice(std::uint64_t builder) {
-    const auto* b = S<Guest::BufferBuilderData>(builder, __func__);
+    const auto b = S<Guest::BufferBuilderData>(builder, __func__);
     return b ? b->device : 0;
 }
 
 std::uint64_t nvnBufferBuilderGetMemoryPool(std::uint64_t builder) {
-    const auto* b = S<Guest::BufferBuilderData>(builder, __func__);
+    const auto b = S<Guest::BufferBuilderData>(builder, __func__);
     return b ? b->pool : 0;
 }
 
 std::int64_t nvnBufferBuilderGetMemoryOffset(std::uint64_t builder) {
-    const auto* b = S<Guest::BufferBuilderData>(builder, __func__);
+    const auto b = S<Guest::BufferBuilderData>(builder, __func__);
     return b ? b->offset : 0;
 }
 
 std::uint64_t nvnBufferBuilderGetSize(std::uint64_t builder) {
-    const auto* b = S<Guest::BufferBuilderData>(builder, __func__);
+    const auto b = S<Guest::BufferBuilderData>(builder, __func__);
     return b ? b->size : 0;
 }
 
 // ---- Buffer ----------------------------------------------------------------------------------------
 
 bool nvnBufferInitialize(std::uint64_t buffer, std::uint64_t builder) {
-    const auto* b = S<Guest::BufferBuilderData>(builder, __func__);
+    const auto b = S<Guest::BufferBuilderData>(builder, __func__);
     if (!b) {
         return false;
     }

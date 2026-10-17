@@ -5,7 +5,8 @@
 //
 // The game owns these structs (stack, heap, arrays; its NVN is NOT the layout of the reconstructed headers: a texture
 // view is 0x10 bytes, a sampler builder 0x40 ... see docs/nvn-layer.md), the backend must therefore never read
-// or write their bodies. Everything the nvn*Set*/Get*/Bind* functions need lives in a table keyed by the guest address;
+// or write their bodies (exception: builders in builder-state body mode, nvn_vk_builder_state.h, which bypass these tables).
+// Everything the nvn*Set*/Get*/Bind* functions need lives in a table keyed by the guest address;
 // SetDefaults creates (re-initialises) the entry, every other function looks it up. A lookup without a SetDefaults
 // before it means the game copied the struct (memcpy) or built it by hand: that is reported once per function as an
 // error and the entry is created from defaults so the game keeps running (the canary mode finds the cause).

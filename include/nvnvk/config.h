@@ -27,6 +27,10 @@ struct Config {
     /// false: the library ignores every NVNVK_* environment variable read after Initialize()
     /// (a closed configuration for embedders; a few switches are read during static initialisation and cannot be closed).
     bool allow_env_overrides = true;
+    /// NVN SDK version of the game's NVN driver ("16.2.0"; the host reads it from the guest's nnSdk module, string
+    /// "NintendoSDK_NVN-16_2_0"). Empty: unknown. Decides where builder state lives (side tables vs inside the guest builder,
+    /// docs/nvn-layer.md "builder state"); NVNVK_BUILDER_STATE overrides.
+    std::string nvn_sdk_version;
 };
 
 } // namespace NvnVk

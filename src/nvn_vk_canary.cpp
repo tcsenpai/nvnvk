@@ -19,9 +19,14 @@ namespace NvnVk::Canary {
 
 namespace {
 
+struct Armed {
+    GuestType type;
+    u32 from;
+};
+
 struct State {
     std::mutex mutex;
-    std::unordered_map<u64, GuestType> armed;
+    std::unordered_map<u64, Armed> armed;
     std::set<std::string> reported;
     std::atomic<u64> detections{0};
     std::atomic<u64> checks{0};
@@ -55,7 +60,7 @@ void SetEnabledForTesting(bool enabled) {
     g_override.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }
 
-void Arm(u64 addr, GuestType type) {
+void Arm(u64 addr, GuestType type, u32 from) {
     if (!Enabled() || addr == 0) {
         return;
     }
@@ -64,12 +69,12 @@ void Arm(u64 addr, GuestType type) {
     if (!p) {
         return;
     }
-    for (u32 i = 0; i < extent; ++i) {
+    for (u32 i = from; i < extent; ++i) {
         p[i] = Pattern(addr, i);
     }
     State& s = St();
     std::scoped_lock lock{s.mutex};
-    s.armed[addr] = type;
+    s.armed[addr] = Armed{type, from};
 }
 
 void Check(u64 addr, GuestType type, const char* fn) {
@@ -77,12 +82,14 @@ void Check(u64 addr, GuestType type, const char* fn) {
         return;
     }
     State& s = St();
+    u32 from = 0;
     {
         std::scoped_lock lock{s.mutex};
         const auto it = s.armed.find(addr);
-        if (it == s.armed.end() || it->second != type) {
+        if (it == s.armed.end() || it->second.type != type) {
             return;
         }
+        from = it->second.from;
     }
     s.checks.fetch_add(1, std::memory_order_relaxed);
     const u32 extent = InfoOf(type).extent;
@@ -93,7 +100,7 @@ void Check(u64 addr, GuestType type, const char* fn) {
     u32 first = extent;
     u32 last = 0;
     u32 changed = 0;
-    for (u32 i = 0; i < extent; ++i) {
+    for (u32 i = from; i < extent; ++i) {
         if (p[i] != Pattern(addr, i)) {
             first = std::min(first, i);
             last = i;
@@ -116,7 +123,7 @@ void Check(u64 addr, GuestType type, const char* fn) {
                         "(reported once per type+function)",
                         InfoOf(type).name, static_cast<unsigned long long>(addr), first, last, changed, fn);
     }
-    for (u32 i = 0; i < extent; ++i) {
+    for (u32 i = from; i < extent; ++i) {
         p[i] = Pattern(addr, i);
     }
 }

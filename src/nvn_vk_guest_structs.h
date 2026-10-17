@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host-side copies of the value-type NVN structs (builders, state objects, texture views). The game owns the
-// guest structs and its NVN is NOT the layout of the reconstructed headers (see nvn_vk_real_sizes.h), so the
-// backend never reads or writes them: each struct below lives in a side table keyed by the guest address
-// (nvn_vk_struct_table.h). The layouts are private to the backend and have no size constraint.
+// Host-side state of the value-type NVN structs (builders, state objects, texture views). The game owns the
+// guest structs and its NVN is NOT the layout of the reconstructed headers (see nvn_vk_real_sizes.h). Each struct below
+// lives in a side table keyed by the guest address (nvn_vk_struct_table.h), except the builders with an in-body encoding
+// in builder-state body mode (nvn_vk_builder_state.h, nvn_vk_builder_codec.h: their encoded size is bounded by the real
+// extent; the structs here have no size constraint).
 //
 // Runtime objects (device, queue, memory pool, texture, ...) own Vulkan resources and are kept in side tables
 // keyed by the guest address too (see nvn_vk_runtime.h).

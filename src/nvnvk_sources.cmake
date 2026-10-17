@@ -14,6 +14,8 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/window_surface.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_timeline.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_builder_codec.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_builder_state.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_canary.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_command_buffer.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp

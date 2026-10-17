@@ -8,6 +8,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
+## [Unreleased]
+
+### Added
+
+- Builder state inside the guest builder (`NVNVK_BUILDER_STATE=body|sidetable|auto`, default `auto`): device, queue, memory pool, buffer,
+  texture and sampler builders keep their complete state in the guest struct, in the layer's own encoding bounded by the real driver's
+  measured extent, so a guest `memcpy` of a builder carries its state as with the real driver (a game built on nn::gfx copies texture and
+  queue builders: its render targets were created with format NONE). `auto` chooses it for NVN SDKs with measured builder extents
+  (`Config::nvn_sdk_version`, new); `sidetable` restores the previous behaviour. Unit tests of the encoding (`BuilderCodec*`) and of the
+  body mode in `ExecutorGuestStructs`.
+
 ## [0.2.0] - 2026-10-17
 
 The reference host is now **nvn-native**, the generic Eden-fork host cut out of za-nvn; game-specific parts (verified hook sites, the

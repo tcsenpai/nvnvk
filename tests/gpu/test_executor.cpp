@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "harness/env.h"
+#include "nvn_vk_builder_state.h"
 #include "test_framework.h"
 #include "texture/tex_format.h"
 
@@ -921,6 +922,53 @@ GPU_TEST(ExecutorGuestStructs) {
     std::memcpy(e.arena.HostPtr(v3.obj, 0x10), e.arena.HostPtr(v2.obj, 0x10), 0x10);
     CHECK(!A::nvnTextureViewGetLevels(v3.obj, out, out + 4));
     C::SetEnabledForTesting(false);
+
+    // ---- builder-state body mode: the state lives inside the guest builder, within the real extent; a memcpy carries it ----
+    namespace BS = NvnVk::BuilderState;
+    BS::SetModeForTesting(BS::Mode::Body);
+    Slot tb2 = slot(0x68), qb2 = slot(0x3c), sb2 = slot(0x30), bb2 = slot(0x28), pb2 = slot(0x40), db2 = slot(0x18);
+    A::nvnTextureBuilderSetDevice(tb2.obj, e.device);
+    A::nvnTextureBuilderSetDefaults(tb2.obj);
+    A::nvnTextureBuilderSetSize2D(tb2.obj, 64, 32);
+    A::nvnTextureBuilderSetFormat(tb2.obj, static_cast<u32>(Format::RGBA8));
+    A::nvnTextureBuilderSetStorage(tb2.obj, e.gpu.obj, 0);
+    CHECK_EQ(A::nvnTextureBuilderGetDevice(tb2.obj), e.device); // SetDevice survives SetDefaults in the body too
+    A::nvnQueueBuilderSetDefaults(qb2.obj);
+    A::nvnQueueBuilderSetCommandMemorySize(qb2.obj, 0x100000);
+    A::nvnQueueBuilderSetComputeMemorySize(qb2.obj, 0x40000);
+    A::nvnQueueBuilderSetControlMemorySize(qb2.obj, 0x80000);
+    CHECK_EQ(A::nvnQueueBuilderGetQueueMemorySize(qb2.obj), 0x1ca000u);
+    A::nvnSamplerBuilderSetDefaults(sb2.obj);
+    A::nvnSamplerBuilderSetLodClamp(sb2.obj, 0.0f, 5.0f);
+    A::nvnBufferBuilderSetDefaults(bb2.obj);
+    A::nvnBufferBuilderSetStorage(bb2.obj, p.obj, 0, 256);
+    A::nvnMemoryPoolBuilderSetDefaults(pb2.obj);
+    A::nvnMemoryPoolBuilderSetFlags(pb2.obj, 3);
+    A::nvnDeviceBuilderSetDefaults(db2.obj);
+    for (const Slot* s : {&tb2, &qb2, &sb2, &bb2, &pb2, &db2}) {
+        CHECK(!untouched(s->obj, s->size));          // the state is in the body ...
+        CHECK(untouched(s->base, 0x40));               // ... nothing before it ...
+        CHECK(untouched(s->obj + s->size, 0x40));      // ... and nothing past the real extent
+    }
+    // the game's pattern: copy the configured builder, change the copy, initialise a texture from the copy
+    Slot tb3 = slot(0x68);
+    std::memcpy(e.arena.HostPtr(tb3.obj, 0x68), e.arena.HostPtr(tb2.obj, 0x68), 0x68);
+    A::nvnTextureBuilderSetDevice(tb3.obj, e.device);
+    A::nvnTextureBuilderSetWidth(tb3.obj, 128);
+    CHECK_EQ(A::nvnTextureBuilderGetFormat(tb3.obj), static_cast<u32>(Format::RGBA8));
+    CHECK_EQ(A::nvnTextureBuilderGetHeight(tb3.obj), 32);
+    CHECK_EQ(A::nvnTextureBuilderGetWidth(tb2.obj), 64); // the source keeps its own state
+    Slot tex3 = slot(0x80);
+    CHECK(A::nvnTextureInitialize(tex3.obj, tb3.obj));
+    CHECK_EQ(A::nvnTextureGetWidth(tex3.obj), 128);
+    CHECK_EQ(A::nvnTextureGetFormat(tex3.obj), static_cast<u32>(Format::RGBA8));
+    CHECK(untouched(tex3.base, tex3.size + 0x80)); // object bodies are never written
+    A::nvnTextureFinalize(tex3.obj);
+    // a body that never went through SetDefaults (zeroed memory) is served with zero values, not crashed on
+    Slot tb4 = slot(0x68);
+    std::memset(e.arena.HostPtr(tb4.obj, 0x68), 0, 0x68);
+    CHECK_EQ(A::nvnTextureBuilderGetFormat(tb4.obj), 0u);
+    BS::SetModeForTesting(std::nullopt);
     e.Shutdown();
 }
 
