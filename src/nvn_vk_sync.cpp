@@ -10,6 +10,7 @@
 namespace NvnVk {
 
 void Sync::Fence(u64 timeline_value) {
+    issued_.store(true, std::memory_order_release);
     {
         std::scoped_lock lock{mutex_};
         value.store(timeline_value);
@@ -18,6 +19,7 @@ void Sync::Fence(u64 timeline_value) {
 }
 
 void Sync::FenceQueued(u64 timeline_value) {
+    issued_.store(true, std::memory_order_release);
     {
         std::scoped_lock lock{mutex_};
         value.store(timeline_value);
@@ -29,8 +31,8 @@ void Sync::FenceQueued(u64 timeline_value) {
 }
 
 void Sync::WaitFencedGuest() {
-    if (GuestFenced()) {
-        return;
+    if (GuestFenced() || !FenceIssued()) {
+        return; // never fenced: signalled (see FenceIssued)
     }
     Watchdog::BlockScope scope{"Sync::WaitFencedGuest (waiting for the replay thread / nvnQueueFenceSync to fence the sync)",
                                reinterpret_cast<u64>(this)};
@@ -62,8 +64,12 @@ Nvn::SyncWaitResult Sync::Wait(u64 timeout_ns) {
     using R = Nvn::SyncWaitResult;
     const auto start = std::chrono::steady_clock::now();
     const u64 fu_t0 = FirstUse::Enabled() ? FirstUse::MonoNs() : 0;
+    if (!FenceIssued()) {
+        Watchdog::NoteWait("nvnSyncWait on a never-fenced sync: already signalled", reinterpret_cast<u64>(this), 0, 0);
+        return R::ALREADY_SIGNALED;
+    }
     if (!GuestFenced()) {
-        Watchdog::BlockScope scope{"nvnSyncWait on a never-fenced sync (waiting for it to be fenced)", reinterpret_cast<u64>(this),
+        Watchdog::BlockScope scope{"nvnSyncWait on a sync whose fence is still queued (waiting for the replay thread)", reinterpret_cast<u64>(this),
                                    timeout_ns};
         std::unique_lock lock{mutex_};
         const auto end = timeout_ns == ~0ull ? std::chrono::steady_clock::time_point::max()

@@ -613,9 +613,12 @@ GPU_TEST(ExecutorSync) {
     CHECK_EQ(A::nvnEventGetValue(ev), 7u);
     CHECK_EQ(A::nvnSyncWait(sync, 0), static_cast<u32>(SyncWaitResult::ALREADY_SIGNALED));
 
-    // an unfenced sync times out
+    // a sync that was never fenced is signalled (the real driver answers ALREADY_SIGNALED at once), also for nvnQueueWaitSync
     const u64 unfenced = e.NewSync();
-    CHECK_EQ(A::nvnSyncWait(unfenced, 1'000'000), static_cast<u32>(SyncWaitResult::TIMEOUT_EXPIRED));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_EQ(A::nvnSyncWait(unfenced, 1'000'000'000ull), static_cast<u32>(SyncWaitResult::ALREADY_SIGNALED));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500));
+    CHECK(A::nvnQueueWaitSync(e.queue, unfenced));
 
     // WaitEvent blocks the submitting thread (host cut) until the event reaches the value; other work keeps flowing
     auto buf = e.HostAlloc(256);

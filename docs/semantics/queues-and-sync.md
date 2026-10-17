@@ -47,9 +47,12 @@ A **sync** object is created with `nvnSyncInitialize` and finalised with `nvnSyn
   `ALL_GPU_COMMANDS_COMPLETE` and flags 0 **[trace]**): the sync is signalled when the commands recorded **before** it have completed. An
   implementation may signal it a little late (when the submission that contains it completed) but **never early** **[inference]**.
 - A sync object can be fenced again after it was signalled (applications reuse sync objects frame after frame) **[inference]**.
-- **Not yet fenced.** A sync that was never fenced, or whose fence has not been submitted yet, is **not signalled**. A wait on it waits for
-  the fence first. This matters when work is replayed on another thread: the guest may call `nvnSyncWait` right after `nvnQueueFenceSync`,
-  before the implementation has issued the fence, so a "pending fence" must count as unsignalled **[inference]**.
+- **Never fenced.** A sync that was initialised but never fenced is **signalled**: `nvnSyncWait` returns `ALREADY_SIGNALED` at once
+  **[trace: a second game waits every frame, with a 1 s timeout, on two syncs it never fences; the real driver answered
+  `ALREADY_SIGNALED` all 5914 times]**.
+- **Fence pending.** A sync whose fence the application issued but the implementation has not applied yet counts as unsignalled. This
+  matters when work is replayed on another thread: the guest may call `nvnSyncWait` right after `nvnQueueFenceSync`, before the
+  implementation has issued the fence **[inference]**.
 
 ## Waiting on the CPU: `nvnSyncWait`
 

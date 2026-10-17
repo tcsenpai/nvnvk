@@ -383,8 +383,15 @@ public:
     /// NVNVK_ASYNC_SUBMIT: a fence of this sync was queued behind the replay thread but not applied yet. The guest-side waits
     /// (nvnSyncWait / nvnQueueWaitSync) treat the sync as "not fenced yet" meanwhile (a stale older fence value would make them return
     /// early); the replay thread's own checks (IsFenced / WaitFenced) keep looking at the value, the pending fence comes later in its FIFO.
-    void NotePendingFence() { pending_.fetch_add(1, std::memory_order_acq_rel); }
+    void NotePendingFence() {
+        issued_.store(true, std::memory_order_release);
+        pending_.fetch_add(1, std::memory_order_acq_rel);
+    }
     [[nodiscard]] bool GuestFenced() const { return pending_.load(std::memory_order_acquire) == 0 && IsFenced(); }
+    /// The guest has issued a fence of this sync (submitted, queued or applied). A sync that was never fenced is signalled: the real
+    /// driver answers nvnSyncWait on it with ALREADY_SIGNALED at once (measured in a trace: a game waits every frame on two syncs it never
+    /// fences) and a GPU wait on it passes.
+    [[nodiscard]] bool FenceIssued() const { return issued_.load(std::memory_order_acquire); }
     /// WaitFenced for guest threads (see NotePendingFence).
     void WaitFencedGuest();
     /// Blocks until fenced (up to timeout) and until the GPU reached the fence.
@@ -394,6 +401,7 @@ public:
 private:
     std::atomic<u64> value{kUnfenced};
     std::atomic<u32> pending_{0};
+    std::atomic<bool> issued_{false};
     std::mutex mutex_;
     std::condition_variable cv_;
 };

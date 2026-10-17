@@ -30,6 +30,9 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 
 ### Fixed
 
+- `nvnSyncWait` / `nvnQueueWaitSync` on a sync that was never fenced return at once (`ALREADY_SIGNALED`), as the real driver does; they
+  waited for a fence (up to the timeout) before: a game that waits every frame on two never-fenced syncs lost 76 s of guest-thread time
+  in a 170 s run.
 - `LOWER_LEFT` window origin (the NVN default; the first game used `UPPER_LEFT`): NDC -1 maps to memory row 0 (unflipped viewport,
   inverted front face, scissors not flipped) and the present blit flips the picture. Before, every offscreen pass that a later pass
   sampled with texture coordinates came out vertically mirrored (title text upside down, scene mirrored about its centre line).
