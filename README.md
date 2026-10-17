@@ -25,15 +25,16 @@ Eden fork za-nvn and cut out of it as its own repository; nvn-native is the game
 
 ## Status
 
-- **Pre-1.0** (`kApiVersion` 0.1; the C++ API has no ABI promise and changes with the version). Linux x86-64 only: the write tracker uses
+- **Pre-1.0** (`kApiVersion` 0.2; the C++ API has no ABI promise and changes with the version). Linux x86-64 only: the write tracker uses
   `mprotect` and `SIGSEGV`, the watchdog reads `/proc`. Built and tested with GCC 16.2.1 only.
-- **One title has been run on it** (through a game repository on nvn-native). That title calls 251 of the 535 NVN functions; the other 284 have never been called by it and are
-  **untested**. Of the 535 names, 427 have an implementation, 87 are documented no-op or constant-answer stubs (debug labels, hardware cache
-  hints, ...), and 21 are loud stubs that log one "not implemented" error and return 0 so that the program keeps running
-  ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)).
-- Measured on **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version, one CPU, one Linux distribution), with the za-nvn game
-  executable on nvn-native. Other GPUs and drivers are untested; one early try on an AMD GPU did not render. The numbers and their conditions
-  are in [docs/performance.md](docs/performance.md).
+- **Two titles have been run on it** (each through a game repository on nvn-native: za-nvn and eow-nvn). The first calls 251 of the 535 NVN
+  functions, the second 191; functions neither calls are **untested**. Of the 535 names, 427 have an implementation, 87 are documented no-op
+  or constant-answer stubs (debug labels, hardware cache hints, ...), and 21 are loud stubs that log one "not implemented" error and return 0
+  so that the program keeps running ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)). The second
+  title also resolves three NVIDIA video-interop extension names that are not in the catalogue (its movies stay black).
+- Measured on **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version, one CPU, one Linux distribution), with the za-nvn and
+  eow-nvn game executables on nvn-native. Other GPUs and drivers are untested; one early try on an AMD GPU did not render. The numbers and
+  their conditions are in [docs/performance.md](docs/performance.md).
 - The standalone build compiles and runs the synthetic tests; running a real program needs a host that intercepts it
   ([docs/hosting.md](docs/hosting.md)).
 

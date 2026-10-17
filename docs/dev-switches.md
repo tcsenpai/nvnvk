@@ -46,6 +46,7 @@ hand against the code around its first use. A name that is added to the code wit
 | `report_path` | empty | file the full text report is rewritten to every 5 s and at exit; empty = none | `NVNVK_NATIVE_REPORT` |
 | `summary_path` | empty | run summary for bug reports; empty = `<cache dir>/last_run_summary.txt`, `"0"` = off | `NVNVK_SUMMARY` |
 | `allow_env_overrides` | true | false = every `NVNVK_*` variable read through `GetEnv` after `Initialize` reads as unset (a closed configuration for embedders) | - |
+| `nvn_sdk_version` | empty | the game's NVN SDK version (`"16.2.0"`; the host reads `NintendoSDK_NVN-x_y_z` from the guest's nnSdk); empty = unknown. Decides where builder state lives in `auto` mode | `NVNVK_BUILDER_STATE` (the variable **overrides** the choice) |
 
 ## Cache directory and temporary files
 

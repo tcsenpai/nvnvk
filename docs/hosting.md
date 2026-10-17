@@ -168,7 +168,8 @@ Required: `Memory()` and `Log(level, line)` (any thread). Everything else has a 
 | `HostWriteBlock(addr, src, len)` | false | write guest memory through the host's *own* write path, for the write-tracking self test |
 
 `Config` (plain data, copied by `Initialize`): `cache_dir`, `preferred_device_index` / `preferred_device_name`, `enable_validation`,
-`report_path`, `summary_path`, `allow_env_overrides`. See [dev-switches.md](dev-switches.md#config-fields).
+`report_path`, `summary_path`, `allow_env_overrides`, `nvn_sdk_version` (the game's NVN SDK version, e.g. `"16.2.0"`, read by the host from
+the guest's nnSdk; decides where builder state lives). See [dev-switches.md](dev-switches.md#config-fields).
 
 ### 3.5 Guest writes the library cannot see: `OnHostWrite` and `OnRemap`
 

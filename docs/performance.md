@@ -240,6 +240,48 @@ Limits: a **fixed** pattern is a lower bound (no cache misses from varied access
 
 Parity: no regression beyond the run-to-run spread (the idle "time inside NVN calls" median is 0.2 ms higher with overlapping ranges; walking is equal). This A/B caught one real regression of an earlier build of the split: the library target had been given `-fPIC`, which made the time inside NVN calls 0.3 ms per frame higher (+4 to 7 % per call); the library now follows the parent's `CMAKE_POSITION_INDEPENDENT_CODE` instead of forcing it. Keep the compile flags of moved code identical when moving sources between targets.
 
+## 5c. Release 0.3.0: the first title against 0.2.0, and the second title
+
+**First title (za-nvn 0.2.1 on 0.3.0 vs za-nvn 0.2.0 on 0.2.0), district benchmark** **[measured]**: 960x540, no presents,
+interleaved, each build with a warm shader cache of its own translator version (0.3.0 uses translator version 3, so 0.2.0's cache
+is not reused: a cache written by 0.2.0 makes the first runs of 0.3.0 translate in the background, which is not a parity run).
+Medians [range]:
+
+| Window | Metric | 0.2.0 (n = 5) | 0.3.0 (n = 6) |
+|---|---|---|---|
+| idle | fps | 59.87 [56.62..60.00] | 59.97 [41.54..60.00] |
+| idle | p99 frame | 21.0 ms | 21.0 ms |
+| idle | replay thread / GPU per frame | 7.83 / 6.62 ms | 7.68 / 6.63 ms |
+| walking | fps | 58.99 [57.27..59.68] | 59.22 [52.64..59.88] |
+| walking | p99 frame | 28.2 ms | 25.3 ms |
+| walking | replay thread / GPU per frame | 6.90 / 6.13 ms | 7.00 / 6.22 ms |
+| walking | process CPU per frame | 45.2 ms | 45.1 ms |
+
+**Parity.** An earlier series (n = 4 each) had shown 0.3.0 walking at 55.3 fps against 59.6; the larger series does not repeat
+it, and the low runs of both series are explained by the host, not by the layer:
+
+* Two low 0.3.0 runs (51.2 and 52.6 fps walking) each had one 5-6 s stretch where the emulated cores and the replay thread all
+  ran about 35 % slower at the same CPU time per second and the same draw count per frame: less work done per CPU second, the
+  signature of slower cores, not of more layer work. Across 10 runs sampled once a second, the walking frame rate of a run
+  tracked the share of those four threads placed on the CPU's 4 fast cores rather than its 8 compact cores (correlation 0.95,
+  both builds; the two lowest 0.2.0 runs had the fewest fast-core samples) **[measured]**; that the placement causes the spread
+  is **[inferred]**.
+* One 0.3.0 run had a 13 s draw wait for a shader and later a 29 s stall: the layer's shader workers and its replay thread were
+  blocked in the kernel waiting for a filesystem transaction (the game's process runs at the lowest I/O priority on a shared
+  machine); a 0.2.0 run had the same kind of stall.
+* The 0.3.0 changes that could have cost time on this title were checked on the runs: the number of shader variants is the same
+  as 0.2.0 (the alpha-test specialisation creates none here), there are no draw waits for shaders outside such stalls, the
+  draws per frame are the same, and the descriptor rebinding after texture upload kernels runs only when a kernel was recorded
+  (about 1 300 texture uploads in a whole run).
+
+**Second title (eow-nvn 0.1.0)**: gameplay, the layer against Eden's own GPU path in the same binary, 3 runs per path, empty
+caches at start, Xvfb at 960x540, standing still 50-110 s and walking 118-235 s after launch **[measured]**: standing still 48.8
+[46.8..49.1] vs 42.2 [41.9..44.9] fps, walking 45.2 [43.9..49.4] vs 41.6 [41.6..44.6] fps; process CPU per frame 30.8 vs 32.6 ms
+(standing) and 34.5 vs 34.1 ms (walking). Neither path reaches the game's 60 fps target; the layer's own work is about 1.3 ms of
+replay and 6-7 ms of GPU per frame, so the limit is the emulated CPU **[inferred]**. Frame intervals come from different sources
+on the two paths (the layer's telemetry vs Eden's compositor), so only fps and CPU per frame are compared. n = 3 is small: this
+is not a claim that the layer is faster in general.
+
 ## 6. What is not verified
 
 * **The real Wayland 144 Hz display**: the pacing policies, target times, display times, VRR detection and catch-up pacing under real presents are **[unverified]**; only one real session has been recorded (section 2).

@@ -8,7 +8,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
-## [Unreleased]
+## [0.3.0] - 2026-10-17
+
+A second title runs on the layer (through the eow-nvn game repository): its gameplay picture matches Eden's own GPU path (SSIM 0.99)
+and the validation layer reports no error while it runs. The first title (through the za-nvn game repository)
+keeps its measured behaviour: frame rate and frame-time percentiles at parity with 0.2.0 in the district benchmark (n = 6 vs 5,
+interleaved, each with a warm cache of its own translator version) and the same picture; see `docs/performance.md` section 5c.
 
 ### Added
 
@@ -54,6 +59,16 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 
 ### Changed
 - Universal descriptor set layout: 95 bindings (was 73). Translator ABI version 3 (new cache directory: the first run re-translates).
+- `kApiVersion` 0.2 (was 0.1): `Config::nvn_sdk_version` is new (hosts that do not set it keep the side-table builder state).
+
+### Known issues
+- With an **empty shader cache**, Vulkan validation reports `VUID-RuntimeSpirv-OpEntryPoint-08743` (a fragment shader input at
+  Location 3 that the bound vertex shader does not write) and a fragment output at Location 0 without a colour attachment, for a few
+  frames when the first title (za-nvn) first enters the game. Present in 0.2.0 too (same run, same counts); not seen with a warm
+  cache. Cause not diagnosed.
+- The second title (eow-nvn) can crash at its first scene load: 2 of 24 runs on the layer, 0 of about 16 on Eden's own GPU path,
+  which cannot be told apart. The crash is in the game's own code; it is not attributed to the layer. A/B with
+  `NVNVK_BUILDER_STATE=sidetable` against the default (6 and 8 runs) showed no crash in either arm.
 
 ## [0.2.0] - 2026-10-17
 
