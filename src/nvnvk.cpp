@@ -411,6 +411,15 @@ std::string BuildReportImpl(const char* title) {
         }
         out += fmt::format("nvnSyncWait: {} calls continued after a guest kernel sleep (Host::DeferGuestRetry)\n",
                            SyncGuestWaitRetries());
+        if (const auto l = SyncGuestWaitLateness(); l.count != 0) {
+            out += fmt::format("nvnSyncWait guest kernel sleeps: resumed late by {:.3f} ms on average, > 1 ms {} times, > 4 ms {} times, "
+                               "max {:.1f} ms\n",
+                               static_cast<double>(l.sum_ns) / 1e6 / static_cast<double>(l.count), l.over1, l.over4,
+                               static_cast<double>(l.max_ns) / 1e6);
+        }
+        out += fmt::format("guest kernel sleeps: {} holds (a guest thread resumed late too often: its waits stayed on the host "
+                           "for a while, GuestWait::Policy)\n",
+                           GuestWait::ActivePolicy().Holds());
     }
     if (g_call_profile) {
         std::vector<CalledEntry> by_time;

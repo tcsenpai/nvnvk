@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <chrono>
+#include <string_view>
 
 #include "nvn_vk_firstuse.h"
 #include "nvn_vk_guest_wait.h"
@@ -114,34 +115,69 @@ Nvn::SyncWaitResult Sync::Wait(u64 timeout_ns) {
     }
 }
 
-bool GuestWait::SleepEnabled() {
-    static const bool on = [] {
+namespace {
+/// NVNVK_GUEST_SLEEP parsed once: bit 0 = pacing, bit 1 = nvnSyncWait, bit 2 = "always" (no Policy holds).
+int GuestSleepMode() {
+    static const int mode = [] {
         const char* e = GetEnv("NVNVK_GUEST_SLEEP");
-        return !(e && e[0] == '0' && !e[1]);
+        const std::string_view v{e ? e : ""};
+        if (v == "0") return 0;
+        if (v == "pace") return 1;
+        if (v == "sync") return 2;
+        if (v == "always") return 7;
+        return 3;
     }();
-    return on;
+    return mode;
+}
+} // namespace
+
+bool GuestWait::SleepEnabled(Kind kind) {
+    return (GuestSleepMode() & (kind == Kind::Pace ? 1 : 2)) != 0;
+}
+
+GuestWait::Policy& GuestWait::ActivePolicy() {
+    static Policy policy;
+    static const bool init = [] {
+        Policy::Params p{};
+        p.enabled = (GuestSleepMode() & 4) == 0;
+        policy.SetParameters(p);
+        return true;
+    }();
+    (void)init;
+    return policy;
 }
 
 namespace {
 /// nvnSyncWait series split into several guest calls by Host::DeferGuestRetry (nvn_vk_guest_wait.h).
-GuestWait::Table g_guest_waits;
+GuestWait::Table& GuestWaits() {
+    static GuestWait::Table t;
+    static const bool init = (t.SetPolicy(&GuestWait::ActivePolicy()), true);
+    (void)init;
+    return t;
+}
 } // namespace
 
 u64 SyncGuestWaitRetries() {
-    return g_guest_waits.Retries();
+    return GuestWaits().Retries();
+}
+
+GuestWait::Lateness::Snapshot SyncGuestWaitLateness() {
+    return GuestWaits().Late().Get();
 }
 
 Nvn::SyncWaitResult Sync::WaitGuest(u64 timeout_ns, u64 sync_address) {
     // timeout 0 = poll: one plain check, never a sleep
     const auto& retry = ctx.create_info.defer_guest_retry;
-    const u32 thread = timeout_ns != 0 && retry && GuestWait::SleepEnabled() && ctx.create_info.guest_thread_id
+    const u32 thread = timeout_ns != 0 && retry && GuestWait::SleepEnabled(GuestWait::Kind::Sync) && ctx.create_info.guest_thread_id
                            ? ctx.create_info.guest_thread_id()
                            : 0;
     if (thread == 0) {
         return Wait(timeout_ns);
     }
+    GuestWait::Policy& policy = GuestWait::ActivePolicy();
     return GuestWait::Call(
-        g_guest_waits, thread, sync_address, timeout_ns, [&](u64 ns) { return Wait(ns); }, [&](u64 ns) { return retry(ns); },
+        GuestWaits(), thread, sync_address, timeout_ns, [&](u64 ns) { return Wait(ns); },
+        [&](u64 ns) { return policy.UseGuest(thread, GuestWait::Clock::now()) && retry(ns); },
         [] { return GuestWait::Clock::now(); });
 }
 

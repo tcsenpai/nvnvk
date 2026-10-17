@@ -221,7 +221,9 @@ library has two such waits, the acquire frame pacing and `nvnSyncWait`. A host w
 Both are only called from a guest core thread inside `Call`; returning false means "unsupported" and the library waits on the calling host
 thread instead (the behaviour before nvnvk 0.4.0, also selected by `NVNVK_GUEST_SLEEP=0`). nvn-native implements them with two pieces of
 guest code in its hook trampoline page (`svcSleepThread`, then a return to the caller or a branch back to the NVN thunk), selected after
-`Call` returns. Why it matters, with measurements: [nvn-layer.md](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler).
+`Call` returns. The library decides per wait whether to ask: pacing waits up to one 60 Hz period and all waits of a guest thread that
+keeps resuming late from its sleeps stay on the host (`GuestWait::Policy`). Why it matters, with measurements:
+[nvn-layer.md](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler).
 
 ### 3.9 Media interop: `CreateNvRmMemHandle`
 

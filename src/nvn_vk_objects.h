@@ -26,6 +26,7 @@
 #include "nvn_vk_context.h"
 #include "nvn_vk_formats.h"
 #include "nvn_vk_guest_structs.h"
+#include "nvn_vk_guest_wait.h"
 #include "nvn_vk_pacing.h"
 #include "nvn_vk_telemetry.h"
 
@@ -425,6 +426,8 @@ private:
 
 /// nvnSyncWait calls that Sync::WaitGuest continued with a guest kernel sleep (cumulative; report).
 [[nodiscard]] u64 SyncGuestWaitRetries();
+/// How late those calls came back from their kernel sleeps (report).
+[[nodiscard]] GuestWait::Lateness::Snapshot SyncGuestWaitLateness();
 
 /// nvnEvent: a 32-bit counter in a memory pool. GPU-side signals are applied when the GPU reaches them
 /// (host operation), CPU signals immediately; waits block on the counter.

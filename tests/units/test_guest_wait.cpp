@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Unit test of the pure nvnSyncWait-in-the-guest logic (nvn_vk_guest_wait.h): deadlines of NVN timeouts (0 = poll is handled by the
-// caller, ~0 = forever), the retry series keyed by guest thread + sync, the timeout kept across the repeated calls, result mapping,
-// the fallback when the host cannot retry, leftovers of a series whose thread ended. Clock, host wait and host retry are simulated.
+// Unit test of the pure guest-kernel-sleep logic (nvn_vk_guest_wait.h): deadlines of NVN timeouts (0 = poll is handled by the
+// caller, ~0 = forever), the nvnSyncWait retry series keyed by guest thread + sync, the timeout kept across the repeated calls, result
+// mapping, the fallback when the host cannot retry, leftovers of a series whose thread ended, the lateness of the resumes, and the
+// Policy that keeps a thread's waits on the host while it resumes late. Clock, host wait and host retry are simulated.
 #include <chrono>
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,8 @@ struct Sim {
     Clock::time_point done = Clock::time_point::max(); ///< when the GPU reaches the fence
     Clock::duration wait_overrun{};                    ///< a host wait that returns late (host thread descheduled)
     bool retry_supported = true;
+    Policy* policy = nullptr;          ///< asked before every retry, like Sync::WaitGuest does
+    Clock::duration resume_late{};     ///< the guest thread gets its core back this long after each sleep
     std::vector<std::uint64_t> waits;  ///< arguments of the host waits
     std::vector<std::uint64_t> sleeps; ///< arguments of the retry requests
     int calls = 0;                     ///< guest calls (first + repeated)
@@ -52,7 +55,7 @@ struct Sim {
         const R r = Call(
             table, thread, sync, timeout_ns, [&](std::uint64_t ns) { return Wait(ns); },
             [&](std::uint64_t ns) {
-                if (!retry_supported) {
+                if (!retry_supported || (policy && !policy->UseGuest(thread, now))) {
                     return false;
                 }
                 sleeps.push_back(ns);
@@ -73,7 +76,7 @@ struct Sim {
                 return r;
             }
             CHECK(r == R::TIMEOUT_EXPIRED); // discarded by the host
-            now += std::chrono::nanoseconds(sleeps.back());
+            now += std::chrono::nanoseconds(sleeps.back()) + resume_late;
         }
     }
 };
@@ -235,4 +238,93 @@ TEST(GuestWaitLeftoverSeriesExpire) {
     s.now += p.series_gap;
     CHECK(s.CallOnce(20, 0xD, kInfinite, &retry) == R::TIMEOUT_EXPIRED);
     CHECK(s.table.Size() == 1u);
+}
+
+TEST(GuestWaitResumeLatenessIsMeasured) {
+    Sim s;
+    s.resume_late = 1500us; // the core was busy with another thread when the sleep ended
+    s.done = s.now + 3ms;
+    CHECK(s.GuestWait(7, 0x1000, kInfinite) == R::CONDITION_SATISFIED);
+    const Lateness::Snapshot l = s.table.Late().Get();
+    CHECK(l.count == s.sleeps.size()); // every repeated call reports its resume
+    CHECK(l.count >= 1u);
+    CHECK(l.over1 == l.count);
+    CHECK(l.over4 == 0u);
+    CHECK(l.sum_ns == l.count * 1'500'000u);
+    CHECK(l.max_ns == 1'500'000u);
+}
+
+TEST(GuestWaitPolicyHoldsAThreadThatResumesLate) {
+    Policy policy;
+    Sim s;
+    s.table.SetPolicy(&policy);
+    s.policy = &policy;
+    s.resume_late = 2ms;
+    s.done = s.now + 30ms;
+    // the 4th late resume (trip_count) starts the hold: no 5th sleep, the call waits the rest on the host
+    CHECK(s.GuestWait(7, 0x1000, kInfinite) == R::CONDITION_SATISFIED);
+    CHECK(policy.Holds() == 1u);
+    CHECK(s.sleeps.size() == policy.Parameters().trip_count);
+    CHECK(s.now == s.done); // the host wait saw the fence at once
+    CHECK(!policy.UseGuest(7, s.now));
+    CHECK(policy.UseGuest(8, s.now)); // per thread
+    // during the hold every wait of the thread stays on the host
+    s.done = s.now + 5ms;
+    const std::size_t sleeps = s.sleeps.size();
+    CHECK(s.GuestWait(7, 0x1000, kInfinite) == R::CONDITION_SATISFIED);
+    CHECK(s.sleeps.size() == sleeps);
+    // after the hold the thread sleeps again
+    s.now += policy.Parameters().hold;
+    CHECK(policy.UseGuest(7, s.now));
+    s.resume_late = 0us;
+    s.done = s.now + 5ms;
+    CHECK(s.GuestWait(7, 0x1000, kInfinite) == R::CONDITION_SATISFIED);
+    CHECK(s.sleeps.size() > sleeps);
+    CHECK(policy.Holds() == 1u);
+}
+
+TEST(GuestWaitPolicyKeepsAThreadThatResumesPromptly) {
+    Policy policy;
+    Sim s;
+    s.table.SetPolicy(&policy);
+    s.policy = &policy;
+    s.resume_late = 100us;
+    s.done = s.now + 200ms;
+    CHECK(s.GuestWait(7, 0x1000, kInfinite) == R::CONDITION_SATISFIED);
+    CHECK(s.sleeps.size() > 200u);
+    CHECK(policy.Holds() == 0u);
+    CHECK(policy.UseGuest(7, s.now));
+}
+
+TEST(GuestWaitPolicyWindow) {
+    Policy policy;
+    Policy::Params p;
+    p.window = 8;
+    policy.SetParameters(p);
+    Clock::time_point now = Clock::time_point{} + 1000s;
+    const auto note = [&](bool late) { policy.NoteResume(3, late ? 2ms : 0ms, now += 1ms); };
+    // 3 late in a window of 8 do not trip; the count starts again with the next window
+    for (int i = 0; i < 3; ++i) note(true);
+    for (int i = 0; i < 5; ++i) note(false);
+    for (int i = 0; i < 3; ++i) note(true);
+    CHECK(policy.Holds() == 0u);
+    CHECK(policy.UseGuest(3, now));
+    note(true); // 4 late inside one window
+    CHECK(policy.Holds() == 1u);
+    CHECK(!policy.UseGuest(3, now));
+    // resumes during the hold (series that started before it) are not counted
+    for (int i = 0; i < 8; ++i) note(true);
+    CHECK(policy.Holds() == 1u);
+    // exactly `late` is not late
+    now += p.hold;
+    for (int i = 0; i < 8; ++i) policy.NoteResume(3, p.late, now += 1ms);
+    CHECK(policy.Holds() == 1u);
+
+    Policy off; // NVNVK_GUEST_SLEEP=always: never holds
+    Policy::Params q;
+    q.enabled = false;
+    off.SetParameters(q);
+    for (int i = 0; i < 100; ++i) off.NoteResume(3, 50ms, now += 1ms);
+    CHECK(off.Holds() == 0u);
+    CHECK(off.UseGuest(3, now));
 }

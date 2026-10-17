@@ -1115,11 +1115,16 @@ double Window::PaceAcquire(double period_count) {
     // Like the real driver, block the render thread in the guest kernel when the host can do that: the other guest threads of
     // its emulated core keep running during the wait (a host-side sleep here holds the whole core: a media library whose decoder
     // threads share the render thread's core then decodes only between frames, falls behind its clock and drops every frame).
+    // Only a wait longer than one 60 Hz period sleeps (a 30 fps grid: the boot hold, a 30 fps game or its movies). A shorter one
+    // is the slack of a 60 fps frame: as a kernel sleep it handed the core to the other threads for the slack every frame and the
+    // first title's frame structure changed (its render thread then ran 4 ms after the acquire instead of 15, with episodes of
+    // 25-40 ms frames). The guest thread is also held on the host while it resumes late from its sleeps (GuestWait::Policy).
     // NVNVK_GUEST_SLEEP=0: wait on the host thread (the behaviour before 0.4.0).
     const auto& defer = ctx.create_info.defer_guest_sleep;
-    if (defer && GuestWait::SleepEnabled()) {
-        const double left = target - now;
-        if (defer(static_cast<u64>(left * 1e6))) {
+    const double left = target - now;
+    if (defer && left > 1000.0 / kGuestRefreshHz && GuestWait::SleepEnabled(GuestWait::Kind::Pace)) {
+        const u32 thread = ctx.create_info.guest_thread_id ? ctx.create_info.guest_thread_id() : 0;
+        if (GuestWait::ActivePolicy().UseGuest(thread, GuestWait::Clock::now()) && defer(static_cast<u64>(left * 1e6))) {
             guest_sleeps_.fetch_add(1, std::memory_order_relaxed);
             guest_sleep_ns_.fetch_add(static_cast<u64>(left * 1e6), std::memory_order_relaxed);
             return left;

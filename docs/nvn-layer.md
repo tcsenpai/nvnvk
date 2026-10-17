@@ -477,20 +477,32 @@ handle with the guest's own memory-handle service and forwards the engines' writ
 The real driver blocks a waiting thread in a kernel wait; the other threads of its CPU core run meanwhile. A layer call runs on the host
 thread of the emulated core that made it, so a host-side wait inside a call holds the **whole emulated core**. With a host that implements
 `Host::DeferGuestSleep` / `DeferGuestRetry` ([hosting.md](hosting.md#38-guest-scheduling-deferguestsleep-and-deferguestretry)) the layer's two
-long waits sleep the guest thread in the host's emulated kernel instead:
+long waits can sleep the guest thread in the host's emulated kernel instead:
 
-- **acquire frame pacing** (`nvnWindowAcquireTexture`, [pacing.md](pacing.md)): the pacing time is requested as a sleep after the call; the
-  window slot is stamped with the resume time;
+- **acquire frame pacing** (`nvnWindowAcquireTexture`, [pacing.md](pacing.md)): a wait longer than one 60 Hz period is requested as a
+  sleep after the call (the window slot is stamped with the resume time); a shorter one stays on the host;
 - **`nvnSyncWait`**: up to 0.3 ms on the host, then the guest sleeps 0.5 ms and calls again (the host repeats the call with the original
   arguments). The library recognises the repeated call by guest thread id and sync address, keeps the first call's deadline (a finite
   timeout is not restarted by the repeats) and reports a met condition as `CONDITION_SATISFIED`. Timeout 0 polls and never sleeps.
-  The logic is `src/nvn_vk_guest_wait.h` (unit test `tests/units/test_guest_wait.cpp`).
+
+A guest thread resumes after a kernel sleep only when its emulated core is free, and the guest kernel does not time-slice threads of the
+same priority: when the core's other threads run long, every sleep delays the sleeper. So the sleeps are used per thread only while they
+are cheap: a repeated `nvnSyncWait` call measures how late its thread came back, and when 4 of a window of 256 sleeps of a thread came back
+more than 1 ms late, that thread's waits (both kinds) stay on the host for 10 s, then it sleeps again (`GuestWait::Policy`). The logic is
+`src/nvn_vk_guest_wait.h` (unit test `tests/units/test_guest_wait.cpp`).
 
 Measured on the title movie of the second title (eow-nvn): with host-side waits its render thread spent 24.9 of 29 s inside NVN calls on
 the core where the movie decoder threads live, the decoder ran at the game's frame rate, every frame arrived late and was dropped (2
-frames shown); with guest sleeps 1055 frames were shown, the wake-up latency of a decoder wait dropped from 15.9 ms to 0.5 ms (the value
-of Eden's own GPU path) and the title screen matches Eden's path (SSIM ~0.94 at matched times, the movie is animated in both)
-**[measured, n = 1 run each]**. `NVNVK_GUEST_SLEEP=0` restores the host-thread waits.
+frames shown); with guest sleeps the wake-up latency of a decoder wait dropped from 15.9 ms to 0.5 ms (the value of Eden's own GPU path).
+It needs both waits off the core: in the first 28 s Eden's own GPU path shows 938 movie frames, guest sleeps for both waits 933, for the
+pacing only 446, for `nvnSyncWait` only 4; its resumes are prompt (0.07 ms late on average, none of ~18000 more than 1.5 ms), so the
+policy never holds its threads **[measured, n = 1 run per variant]**. The first title (za-nvn, 60 fps) ran at the same frame rate with
+sleeps in every wait, but 28-35 % of its frame intervals were longer than 1.25 frames (0.2-4 % with host waits): its render thread's
+sleeps came back 0.3-0.4 ms late on average and 5-11 % of them more than 1 ms late, ~7 per frame, more than the frame's slack; and a
+kernel sleep for the 60 fps pacing slack changed its frame structure (episodes of 25-40 ms frames). Neither a longer first host slice
+(2 ms) nor waking early from the pacing sleep helped (34-40 % in 4 of 6 runs); the policy plus the one-period limit for pacing sleeps did
+(see the CHANGELOG for the A/B against 0.3.0). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits; `pace`, `sync` and `always` select
+the variants above.
 
 *Sources: src/nvn_vk_nvrm.{h,cpp}; src/api/nvn_vk_api_texture.cpp; src/nvn_vk_memory_pool.cpp; src/nvn_vk_sync.cpp; src/nvn_vk_guest_wait.h; src/nvn_vk_window.cpp (PaceAcquire)*
 
