@@ -166,7 +166,7 @@ There is also an **NVN format to TIC format table** (`NvnTicTable`, 119 texture-
 | NVN format group | Resolution |
 |---|---|
 | 8/16/32-bit R, RG, RGBA (unorm, snorm, int, float) | Plain Vulkan formats. |
-| sRGB formats | UNORM image plus sRGB view (mutable format). |
+| sRGB formats | UNORM image plus sRGB view (mutable format); a texture copy between an sRGB and a linear format converts through an sRGB scratch image ([nvn-layer.md](nvn-layer.md)). |
 | RGBX* | RGBA formats with alpha forced to one by the view swizzle. |
 | BC1 to BC7 | Native when the device supports BC; there is no BC decoder, so a device without BC resolves to "unsupported". |
 | ASTC, all 28 formats | Native when `textureCompressionASTC_LDR` is set, otherwise emulated: see [section 8](#8-astc-emulation). |

@@ -30,6 +30,15 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 
 ### Fixed
 
+- `nvnCommandBufferCopyTextureToTexture` between an sRGB and a linear colour format converts (decodes an sRGB source, encodes into an
+  sRGB destination) instead of moving raw bytes; sRGB textures are UNORM images, so the sRGB side goes through a scratch image of the
+  sRGB format (`NVNVK_SRGB_COPY=0` = old behaviour). A game that ends its frame with a copy of an `R11G11B10F` target into its
+  `RGBA8_SRGB` window texture was darker by exactly the sRGB curve (gameplay SSIM against Eden's own GPU path 0.41 -> 0.99). GPU test
+  in `ExecutorCopies`.
+- Texture uploads recorded into a command buffer between draws or dispatches (block-linear de-swizzle, ASTC decode: compute pipelines
+  with classic descriptor sets) no longer leave the draw path believing its descriptor buffer, its stage offsets and its compute shader
+  object are still bound: they are bound again (`VUID-vkCmdSetDescriptorBufferOffsetsEXT-pBufferIndices-08065` at scene loads, and a
+  game dispatch in the same command buffer could have run with the upload kernel's pipeline).
 - `nvnSyncWait` / `nvnQueueWaitSync` on a sync that was never fenced return at once (`ALREADY_SIGNALED`), as the real driver does; they
   waited for a fence (up to the timeout) before: a game that waits every frame on two never-fenced syncs lost 76 s of guest-thread time
   in a 170 s run.

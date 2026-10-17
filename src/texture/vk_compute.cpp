@@ -4,6 +4,7 @@
 #include "texture/vk_compute.h"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 
 namespace NvnVk::Tex {
@@ -133,6 +134,14 @@ void ResourceScope::Absorb(ResourceScope& other) {
     other.cleanups_.clear();
 }
 
+namespace {
+std::atomic<u64> g_record_epoch{0};
+} // namespace
+
+u64 ComputeKernel::RecordEpoch() {
+    return g_record_epoch.load(std::memory_order_relaxed);
+}
+
 void ComputeKernel::Record(VkCommandBuffer cmd, ResourceScope& scope, const void* push, u32 push_bytes,
                            std::span<const Binding> bindings, u32 gx, u32 gy, u32 gz) {
     if (bindings.size() != types_.size()) {
@@ -172,6 +181,7 @@ void ComputeKernel::Record(VkCommandBuffer cmd, ResourceScope& scope, const void
             --pool_used_[pool_index];
         });
     }
+    g_record_epoch.fetch_add(1, std::memory_order_relaxed);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     if (set) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);

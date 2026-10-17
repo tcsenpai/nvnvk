@@ -249,6 +249,9 @@ private:
     [[nodiscard]] bool DepthStencilMayWrite() const;
     void RecordFrameDumpDraw(const CmdDraw& c, const struct ResolvedProgram& rp, const std::string& problems);
     void BeginNewCommandBufferState();
+    /// Forgets the descriptor buffer binding, the stage offsets and the compute shader binding when texture kernels were recorded since
+    /// they were emitted (Tex::ComputeKernel::RecordEpoch changed): the next draw / dispatch binds them again.
+    void ResyncAfterTextureKernels();
     /// NVNVK_REPLAY_OPT bit 8: full-target clears that open a render pass become loadOp CLEAR of the attachments (no load of the old
     /// contents, no vkCmdClearAttachments). `first` is the clear being replayed; the commands right behind it (peek_) that are clears too
     /// are folded into the same pass begin.
@@ -357,6 +360,7 @@ private:
 
     // per VkCommandBuffer
     u64 cmd_generation_{~0ull};
+    u64 kernel_epoch_{}; ///< Tex::ComputeKernel::RecordEpoch() the emitted descriptor / compute bindings are valid for
     bool cond_active_{};         ///< vkCmdBeginConditionalRenderingEXT is open
     bool xfb_host_active_{};     ///< vkCmdBeginTransformFeedbackEXT is open (inside the current render pass)
     bool xfb_counters_in_pass_{}; ///< counters were written by this pass: a capture resuming from them needs a pass restart

@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <vk_mem_alloc.h>
+
 #include "nvn_vk_draw.h"
 #include "nvn_vk_replay_opt.h"
 #include "nvn_vk_frame_dump.h"
@@ -464,6 +466,14 @@ void DrawDevice::Shutdown() {
     occlusion_pool = timestamp_pool = VK_NULL_HANDLE;
     upload_.Destroy(ctx);
     attr_buffer_.Destroy(ctx);
+    for (const Scratch& s : scratch_) {
+        vmaDestroyImage(ctx.allocator, s.image, static_cast<VmaAllocation>(s.alloc));
+    }
+    scratch_.clear();
+    for (const auto& r : retired_scratch_) {
+        vmaDestroyImage(ctx.allocator, r.second.image, static_cast<VmaAllocation>(r.second.alloc));
+    }
+    retired_scratch_.clear();
     xfb_scratch_.Destroy(ctx);
 }
 
@@ -567,6 +577,54 @@ bool DrawDevice::CanBlend(VkFormat format) {
     const bool ok = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
     blend_cache_.emplace(static_cast<u32>(format), ok);
     return ok;
+}
+
+VkImage DrawDevice::TransferScratch(VkFormat format, VkExtent3D extent, u32 layers, u64 retire_value) {
+    std::erase_if(retired_scratch_, [&](const std::pair<u64, Scratch>& r) {
+        if (!ctx.TimelineReached(r.first)) {
+            return false;
+        }
+        vmaDestroyImage(ctx.allocator, r.second.image, static_cast<VmaAllocation>(r.second.alloc));
+        return true;
+    });
+    auto it = std::find_if(scratch_.begin(), scratch_.end(), [&](const Scratch& s) { return s.format == format; });
+    if (it != scratch_.end() && it->extent.width >= extent.width && it->extent.height >= extent.height &&
+        it->extent.depth >= extent.depth && it->layers >= layers) {
+        return it->image;
+    }
+    Scratch s;
+    s.format = format;
+    s.extent = extent;
+    s.layers = layers;
+    if (it != scratch_.end()) { // grow: never shrink below what an earlier copy needed
+        s.extent = {std::max(extent.width, it->extent.width), std::max(extent.height, it->extent.height),
+                    std::max(extent.depth, it->extent.depth)};
+        s.layers = std::max(layers, it->layers);
+        retired_scratch_.emplace_back(retire_value, *it); // the command buffer being recorded may use it already
+        scratch_.erase(it);
+    }
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = s.extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    ci.format = format;
+    ci.extent = s.extent;
+    ci.mipLevels = 1;
+    ci.arrayLayers = s.extent.depth > 1 ? 1 : s.layers;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VmaAllocationCreateInfo ai{};
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    VmaAllocation alloc{};
+    if (vmaCreateImage(ctx.allocator, &ci, &ai, &s.image, &alloc, nullptr) != VK_SUCCESS) {
+        NVNVK_LOG_ERROR("converting texture copy: cannot create a %ux%ux%u scratch image (format %d)", s.extent.width,
+                        s.extent.height, s.layers, static_cast<int>(format));
+        return VK_NULL_HANDLE;
+    }
+    s.alloc = alloc;
+    scratch_.push_back(s);
+    return s.image;
 }
 
 // =====================================================================================================
@@ -841,6 +899,24 @@ void Executor::Do(const CmdState& c) {
 // =====================================================================================================
 // Command buffer state
 // =====================================================================================================
+
+void Executor::ResyncAfterTextureKernels() {
+    // Texture uploads (PrepareSampledTextures, PrepareTextureRead) record the texture backing's kernels into this command buffer:
+    // vkCmdBindPipeline(COMPUTE) unbinds the compute shader object and vkCmdBindDescriptorSets invalidates the descriptor buffer
+    // binding and offsets. Bind everything again before the next draw / dispatch uses them.
+    const u64 epoch = Tex::ComputeKernel::RecordEpoch();
+    if (epoch == kernel_epoch_) {
+        return;
+    }
+    kernel_epoch_ = epoch;
+    EmittedState& e = *emitted_;
+    e.descriptor_buffer_bound = false;
+    e.compute_bound = false;
+    e.stage_offset.fill(~0ull);
+    for (DrawCache::Stage& st : draw_cache_->stage) {
+        st.valid = false; // would reuse the offset selected before the kernel ran
+    }
+}
 
 void Executor::BeginNewCommandBufferState() {
     cmd_generation_ = session_.CmdGeneration();
@@ -1778,6 +1854,7 @@ void Executor::Draw(const CmdDraw& c) {
     if (cmd_generation_ != session_.CmdGeneration()) {
         BeginNewCommandBufferState();
     }
+    ResyncAfterTextureKernels();
     EmittedState& e = *emitted_;
     if (cache_on && !hit) {
         // store what this draw established (after the transitions of the preparation and of BeginRendering)
@@ -2412,6 +2489,7 @@ void Executor::Do(const CmdDispatch& c) {
     if (cmd_generation_ != session_.CmdGeneration()) {
         BeginNewCommandBufferState();
     }
+    ResyncAfterTextureKernels();
     EmittedState& e = *emitted_;
     if (barrier_pending_) {
         EmitPendingFullBarrier(cmd, 3);

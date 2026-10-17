@@ -522,6 +522,57 @@ GPU_TEST(ExecutorCopies) {
         CHECK_EQ(px(45, 45), 0xFFFF0000u);
         CHECK_EQ(px(5, 5), 0xFF0000FFu);
     }
+    // a copy between a linear and an sRGB format converts (encode into / decode from the sRGB side); sRGB -> sRGB moves raw bytes
+    {
+        const int W = 16, H = 16;
+        auto encode = [](double v) { return v <= 0.0031308 ? 12.92 * v : 1.055 * std::pow(v, 1.0 / 2.4) - 0.055; };
+        auto decode = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        Tex lin = e.MakeTexture({TextureTarget::_2D, Format::RGBA8, W, H, 1, 1});
+        Tex srgb = e.MakeTexture({TextureTarget::_2D, Format::RGBA8_SRGB, W, H, 1, 1});
+        Tex srgb2 = e.MakeTexture({TextureTarget::_2D, Format::RGBA8_SRGB, W, H, 1, 1});
+        Tex lin2 = e.MakeTexture({TextureTarget::_2D, Format::RGBA8, W, H, 1, 1});
+        Tex big = e.MakeTexture({TextureTarget::_2D, Format::RGBA8_SRGB, 2 * W, 2 * H, 1, 1});
+        auto in = e.HostAlloc(W * H * 4);
+        auto out_enc = e.HostAlloc(W * H * 4), out_dec = e.HostAlloc(W * H * 4), out_raw = e.HostAlloc(W * H * 4);
+        auto out_big = e.HostAlloc(4 * W * H * 4);
+        for (int i = 0; i < W * H; ++i) {
+            in.ptr[i * 4 + 0] = static_cast<u8>(i);
+            in.ptr[i * 4 + 1] = static_cast<u8>(255 - i);
+            in.ptr[i * 4 + 2] = static_cast<u8>((i * 37) & 0xFF);
+            in.ptr[i * 4 + 3] = static_cast<u8>(i ^ 0x5A); // alpha is linear in both formats
+        }
+        Rec r(e);
+        r.FromBuffer(in.addr, lin);
+        A::nvnCommandBufferCopyTextureToTexture(r.cb, lin.obj, 0, 0, srgb.obj, 0, 0, 0);  // encodes
+        A::nvnCommandBufferCopyTextureToTexture(r.cb, srgb.obj, 0, 0, srgb2.obj, 0, 0, 0); // raw
+        A::nvnCommandBufferCopyTextureToTexture(r.cb, srgb.obj, 0, 0, lin2.obj, 0, 0, 0);  // decodes
+        A::nvnCommandBufferCopyTextureToTexture(r.cb, lin.obj, 0, 0, big.obj, 0, 0, 0);    // scaled (nearest) + encode
+        r.ToBuffer(srgb, out_enc.addr);
+        r.ToBuffer(srgb2, out_raw.addr);
+        r.ToBuffer(lin2, out_dec.addr);
+        r.ToBuffer(big, out_big.addr);
+        e.Submit({r.End()});
+        e.Finish();
+        int bad_enc = 0, bad_dec = 0, bad_alpha = 0, bad_big = 0;
+        for (int i = 0; i < W * H * 4; ++i) {
+            const bool alpha = (i % 4) == 3;
+            const int want = alpha ? in.ptr[i] : static_cast<int>(std::lround(encode(in.ptr[i] / 255.0) * 255.0));
+            if (std::abs(out_enc.ptr[i] - want) > 1) ++bad_enc;
+            if (alpha && out_dec.ptr[i] != in.ptr[i]) ++bad_alpha;
+            if (!alpha && std::abs(out_dec.ptr[i] - static_cast<int>(std::lround(decode(out_enc.ptr[i] / 255.0) * 255.0))) > 1) ++bad_dec;
+        }
+        for (int y = 0; y < 2 * H; ++y)
+            for (int x = 0; x < 2 * W; ++x)
+                for (int c = 0; c < 4; ++c) {
+                    const int want = out_enc.ptr[((y / 2) * W + x / 2) * 4 + c];
+                    if (std::abs(out_big.ptr[(y * 2 * W + x) * 4 + c] - want) > 1) ++bad_big;
+                }
+        CHECK_EQ(bad_enc, 0);
+        CHECK_EQ(bad_dec, 0);
+        CHECK_EQ(bad_alpha, 0);
+        CHECK_EQ(bad_big, 0);
+        CHECK(std::memcmp(out_raw.ptr, out_enc.ptr, W * H * 4) == 0);
+    }
     // array layers + mip levels through views and regions (CopyBufferToTexture / TextureToBuffer)
     {
         Tex t = e.MakeTexture({TextureTarget::_2D_ARRAY, Format::RGBA8, 16, 16, 4, 3});

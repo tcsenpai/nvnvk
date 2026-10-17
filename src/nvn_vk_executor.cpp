@@ -980,6 +980,46 @@ void Executor::Do(const CmdCopyTextureToBuffer& c) {
     MarkHazard(kHazardFull);
 }
 
+namespace {
+
+/// NVN format a copy reads / writes `t` with: the view's format when the view sets one.
+const FormatInfo* CopyFormatInfo(const Texture& t, const std::optional<Guest::TextureViewData>& view) {
+    if (view && (view->set_mask & Guest::ViewSet::Format)) {
+        if (const FormatInfo* f = GetFormatInfo(view->format)) {
+            return f;
+        }
+    }
+    return t.format.info;
+}
+
+bool SrgbCopyConversionOn() {
+    static const bool on = [] {
+        const char* e = ::NvnVk::GetEnv("NVNVK_SRGB_COPY");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+void TransferBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags2 src_access,
+                     VkAccessFlags2 dst_access, u32 layers) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    b.srcAccessMask = src_access;
+    b.dstAccessMask = dst_access;
+    b.oldLayout = from;
+    b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+} // namespace
+
 void Executor::Do(const CmdCopyTextureToTexture& c) {
     Texture& s = *c.src.tex;
     Texture& d = *c.dst.tex;
@@ -1016,6 +1056,81 @@ void Executor::Do(const CmdCopyTextureToTexture& c) {
     }
     const VkImageLayout src_layout = &s == &d ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout dst_layout = &s == &d ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    // sRGB textures are UNORM images, so the plain paths below move raw bytes. A copy between an sRGB and a linear format converts
+    // instead (decode the sRGB source, encode into the sRGB destination), as Eden's emulation of the copy (2D engine blit between
+    // views of the two formats) does; measured on EoW, whose last step of a frame copies an R11G11B10F target into the RGBA8_SRGB
+    // window texture: raw bytes gave a picture darker by exactly the sRGB curve. vkCmdBlitImage converts with the *image* formats,
+    // so the sRGB side goes through a scratch image created with the sRGB format (raw copy to / from the texture). Off-switch:
+    // NVNVK_SRGB_COPY=0.
+    const FormatInfo* sfi = CopyFormatInfo(s, c.src.view);
+    const FormatInfo* dfi = CopyFormatInfo(d, c.dst.view);
+    const bool srgb_convert = SrgbCopyConversionOn() && &s != &d && sfi->HasSrgbView() != dfi->HasSrgbView() &&
+                              !sfi->IsCompressed() && !dfi->IsCompressed() && !sfi->IsDepthStencil() &&
+                              !dfi->IsDepthStencil() && s.samples == VK_SAMPLE_COUNT_1_BIT &&
+                              d.samples == VK_SAMPLE_COUNT_1_BIT && sr.layer_count == dr.layer_count;
+    if (srgb_convert) {
+        const bool to_srgb = dfi->HasSrgbView();
+        const Texture& st = to_srgb ? d : s; // the sRGB side
+        const FormatInfo* sinfo = to_srgb ? dfi : sfi;
+        const ResolvedRegion& srr = to_srgb ? dr : sr;
+        const VkFormat scratch_format = sinfo == st.format.info ? st.format.view : sinfo->view;
+        const VkImage scratch =
+            GetDrawDevice(ctx_).TransferScratch(scratch_format, srr.extent, srr.layer_count, session_.RetireValue());
+        if (scratch != VK_NULL_HANDLE) {
+            const u32 layers = srr.layer_count;
+            const VkOffset3D zero{};
+            const VkOffset3D scratch_end{static_cast<s32>(srr.extent.width), static_cast<s32>(srr.extent.height),
+                                         static_cast<s32>(srr.extent.depth)};
+            // WAR/WAW against the previous use of the scratch image (same queue: the barrier orders earlier submissions too)
+            TransferBarrier(cmd, scratch, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, layers);
+            VkImageBlit blit{};
+            VkImageCopy copy{};
+            VkOffset3D d0 = to_srgb ? zero : dr.offset;
+            VkOffset3D d1 = to_srgb ? scratch_end
+                                    : VkOffset3D{dr.offset.x + static_cast<s32>(dr.extent.width),
+                                                 dr.offset.y + static_cast<s32>(dr.extent.height),
+                                                 dr.offset.z + static_cast<s32>(dr.extent.depth)};
+            if (c.flags & static_cast<u32>(Nvn::CopyFlags::MIRROR_X_BIT)) std::swap(d0.x, d1.x);
+            if (c.flags & static_cast<u32>(Nvn::CopyFlags::MIRROR_Y_BIT)) std::swap(d0.y, d1.y);
+            if (c.flags & static_cast<u32>(Nvn::CopyFlags::MIRROR_Z_BIT)) std::swap(d0.z, d1.z);
+            blit.dstOffsets[0] = d0;
+            blit.dstOffsets[1] = d1;
+            const VkFilter filter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+            if (to_srgb) {
+                // texture -> scratch (blit: converts, scales, mirrors) -> destination texture (raw copy)
+                blit.srcSubresource = {s.aspect, sr.level, sr.base_layer, sr.layer_count};
+                blit.srcOffsets[0] = sr.offset;
+                blit.srcOffsets[1] = {sr.offset.x + static_cast<s32>(sr.extent.width), sr.offset.y + static_cast<s32>(sr.extent.height),
+                                      sr.offset.z + static_cast<s32>(sr.extent.depth)};
+                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+                vkCmdBlitImage(cmd, s.image, src_layout, scratch, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter);
+                TransferBarrier(cmd, scratch, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, layers);
+                copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+                copy.dstSubresource = {d.aspect, dr.level, dr.base_layer, dr.layer_count};
+                copy.dstOffset = dr.offset;
+                copy.extent = dr.extent;
+                vkCmdCopyImage(cmd, scratch, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.image, dst_layout, 1, &copy);
+            } else {
+                // source texture -> scratch (raw copy) -> destination (blit: converts, scales, mirrors)
+                copy.srcSubresource = {s.aspect, sr.level, sr.base_layer, sr.layer_count};
+                copy.srcOffset = sr.offset;
+                copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+                copy.extent = sr.extent;
+                vkCmdCopyImage(cmd, s.image, src_layout, scratch, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                TransferBarrier(cmd, scratch, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, layers);
+                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, layers};
+                blit.srcOffsets[0] = zero;
+                blit.srcOffsets[1] = scratch_end;
+                blit.dstSubresource = {d.aspect, dr.level, dr.base_layer, dr.layer_count};
+                vkCmdBlitImage(cmd, scratch, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.image, dst_layout, 1, &blit, filter);
+            }
+            MarkHazard(kHazardFull);
+            return;
+        }
+    }
     if (direct) {
         VkImageCopy region{};
         region.srcSubresource = {s.aspect, sr.level, sr.base_layer, sr.layer_count};

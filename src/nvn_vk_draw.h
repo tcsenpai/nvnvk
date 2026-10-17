@@ -418,6 +418,13 @@ public:
 
     /// Format feature cache: can this attachment format be blended?
     [[nodiscard]] bool CanBlend(VkFormat format);
+    /// Transfer-only colour image (TRANSFER_SRC | TRANSFER_DST) of `format`, at least `extent` x `layers`, for the converting
+    /// texture copies: sRGB textures are UNORM images, and vkCmdBlitImage converts with the *image* formats, so a copy between an
+    /// sRGB and a linear texture goes through this image created with the sRGB format (see Executor::Do(CmdCopyTextureToTexture)).
+    /// One per format, grown on demand; a replaced image is destroyed once the timeline reaches `retire_value` (the value of the
+    /// command buffer being recorded, which may use it already). Caller holds Context::submit_mutex. VK_NULL_HANDLE when the image
+    /// cannot be created.
+    [[nodiscard]] VkImage TransferScratch(VkFormat format, VkExtent3D extent, u32 layers, u64 retire_value);
 
 private:
     void Shutdown();
@@ -444,6 +451,15 @@ private:
     u64 prof_gap_ns_{}, prof_pass_ns_{}, prof_gaps_{};
     bool destroyed_{};
     bool async_submit_{};
+    struct Scratch {
+        VkImage image{};
+        void* alloc{}; ///< VmaAllocation
+        VkFormat format{};
+        VkExtent3D extent{};
+        u32 layers{};
+    };
+    std::vector<Scratch> scratch_;
+    std::vector<std::pair<u64, Scratch>> retired_scratch_; ///< replaced scratch images and the timeline value that frees them
 };
 
 /// Per-pass profiling state of the Executor.

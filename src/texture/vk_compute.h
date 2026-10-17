@@ -71,8 +71,14 @@ public:
     /// Binds the pipeline, the freshly written descriptor set (returned through `scope`) and the push constants, then
     /// dispatches.
     /// `bindings.size()` must equal Desc::bindings.size(). Does NOT record any barrier.
+    /// Also bumps RecordEpoch().
     void Record(VkCommandBuffer cmd, ResourceScope& scope, const void* push, u32 push_bytes,
                 std::span<const Binding> bindings, u32 gx, u32 gy, u32 gz);
+
+    /// Number of Record() calls so far (any kernel, any command buffer). A kernel binds a compute pipeline (which unbinds the compute
+    /// shader object) and a classic descriptor set (which invalidates descriptor buffer offsets, VUID-vkCmdSetDescriptorBufferOffsetsEXT-
+    /// pBufferIndices-08065): the draw path compares this epoch to rebind its descriptor buffer and shaders after texture uploads.
+    [[nodiscard]] static u64 RecordEpoch();
 
 private:
     explicit ComputeKernel(Context& c) : ctx_(c) {}
