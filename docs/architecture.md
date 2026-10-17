@@ -33,8 +33,8 @@ flowchart TB
     end
 
     subgraph NVN["NVN layer (nvnvk library)"]
-        DSP["NvnDispatcher<br/>535 names, one handler each"]
-        API["NvnVk::Api<br/>427 implemented, 87 stubs, 21 loud"]
+        DSP["NvnDispatcher<br/>538 names, one handler each"]
+        API["NvnVk::Api<br/>428 implemented, 87 stubs, 23 loud"]
         OBJ["Object model keyed by guest address<br/>device, queue, pools, buffers, textures,<br/>samplers, programs, command buffers, syncs"]
         REC["Command recording<br/>(guest threads, host vectors)"]
         RPL["Replay: SubmitSession + Executor<br/>(thread NvnSubmit)"]
@@ -102,7 +102,7 @@ Dynarmic has no external dispatcher, so hooks must look like guest code. We map 
 
 ### 3.3 The NVN call entry and the API table (`nvnvk`)
 
-The game gets a **thunk** per NVN function name (the host makes them). Calling a thunk ends in `NvnVk::Call(api, ctx, info)`: the per-call bookkeeping (shutdown gate, watchdog, counters), then the handler of that name, registered from generated code (`nvn_vk_register.inc`), which calls `NvnVk::Api::nvnXxx(...)`. The set of 535 names comes from a generated catalogue (`include/nvnvk/catalog.h`). Of them 427 are implemented, 87 are stubs (debug labels, hardware cache hints, ...), and 21 are loud "not implemented" stubs that log once and return 0. See [nvn-layer.md](nvn-layer.md).
+The game gets a **thunk** per NVN function name (the host makes them). Calling a thunk ends in `NvnVk::Call(api, ctx, info)`: the per-call bookkeeping (shutdown gate, watchdog, counters), then the handler of that name, registered from generated code (`nvn_vk_register.inc`), which calls `NvnVk::Api::nvnXxx(...)`. The set of 538 names comes from a generated catalogue (`include/nvnvk/catalog.h`). Of them 428 are implemented, 87 are stubs (debug labels, hardware cache hints, ...), and 23 are loud "not implemented" stubs that log once and return 0. See [nvn-layer.md](nvn-layer.md). A handler runs on the host thread of the emulated core that called it, so a long wait inside a handler would hold that whole core: the layer's blocking waits sleep the guest thread in the host's emulated kernel instead when the host supports it ([nvn-layer.md](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler)).
 
 ### 3.4 The object model
 
@@ -208,7 +208,7 @@ sequenceDiagram
 
 Step by step:
 
-1. **Acquire.** `nvnWindowAcquireTexture` hands out the next display texture round-robin and fences its sync behind the slot's previous present (no CPU blocking). This is where the guest is **throttled to the frame grid** (`PaceAcquire`), so that a game that renders faster than its interval does not run ahead. A frame that is already late is never delayed and restarts the grid, except for a small *catch-up debt* (at most two frames) that lets the game recover lost time. See [pacing.md](pacing.md).
+1. **Acquire.** `nvnWindowAcquireTexture` hands out the next display texture round-robin and fences its sync behind the slot's previous present (no CPU blocking). This is where the guest is **throttled to the frame grid** (`PaceAcquire`), so that a game that renders faster than its interval does not run ahead; with a host that supports it the pacing is a kernel sleep of the render thread after the call, so the other guest threads of its core keep running. A frame that is already late is never delayed and restarts the grid, except for a small *catch-up debt* (at most two frames) that lets the game recover lost time. See [pacing.md](pacing.md).
 2. **Record.** The game's render threads call `nvnCommandBuffer*`. Each call is `svc`, a handler, and an append of a `Command` (blob of state, bindings, a draw, a copy, a counter report, ...). Commands hold `shared_ptr`s to the objects they reference, so the game may finalize them before the replay. The guest sees `Get*MemoryFree` as huge, so it never runs out of "command memory".
 3. **Submit.** `nvnCommandBufferEndRecording` returns handles; `nvnQueueSubmitCommands(count, handles)` looks the immutable lists up, marks the fences they contain as pending, and **enqueues** a replay job, then returns. If six jobs are already waiting the guest blocks (this is counted as "backlog" time and was 0 in the benchmark).
 4. **Fence and wait.** `nvnQueueFenceSync` is queued behind the replays; the sync carries a pending-fence count so a guest wait never sees a stale value. `nvnSyncWait` on an older sync is almost always `ALREADY_SIGNALED` (6843 of 6846 in a reference trace).
@@ -301,7 +301,7 @@ Tests: the library's tests live under `tests/`, and the JIT litmus harness under
 
 | Decision | Reason | Cost or limit |
 |---|---|---|
-| Implement NVN, not the Maxwell command stream | the game's calls carry intent (render passes, resource lifetimes) that is lost once they become register writes; shader programs, pools and textures can be handled with the real Vulkan model | only functions the game uses are tested; 21 are loud stubs; only one title has been run on it |
+| Implement NVN, not the Maxwell command stream | the game's calls carry intent (render passes, resource lifetimes) that is lost once they become register writes; shader programs, pools and textures can be handled with the real Vulkan model | only functions the games use are tested; 23 are loud stubs; two titles have been run on it |
 | Hooks are real guest code (`svc` words) | Dynarmic has no external dispatcher | patched words must be verified per game build; see nvn-native: `docs/dev/jit-hooks.md` |
 | Host objects keyed by guest address, struct bodies never touched | the game's NVN structs are smaller than the headers; a header-sized write corrupted the game | the game must never copy or hand-build value structs (checked on 2.2 M calls); the canary mode checks it |
 | Import pool memory with `VK_EXT_external_memory_host` | zero copy, always coherent, no dirty tracking | shader reads cross PCIe (about 1/5 of VRAM bandwidth); needs fastmem; mirrored fallback is untested for this game |

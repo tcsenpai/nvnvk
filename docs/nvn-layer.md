@@ -17,7 +17,7 @@ Contents: [1. The generated catalogue](#1-the-generated-catalogue) · [2. From a
 
 ## 1. The generated catalogue
 
-The layer does not hand-write 535 function signatures. They are **generated** from a description of the NVN API.
+The layer does not hand-write 538 function signatures. They are **generated** from a description of the NVN API.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
 
 | File | Where | What it is |
 |---|---|---|
-| `tools/data/nvn_main.txt` | input of the generator | The 535 NVN function names the supported game references. Their order is the order of the X-macro table, and an enumerator `NvnVk::NvnApi::<name>` exists for each. |
+| `tools/data/nvn_main.txt` | input of the generator | The 535 NVN function names the first supported game references. Their order is the order of the X-macro table, and an enumerator `NvnVk::NvnApi::<name>` exists for each. Three vendor-interop names (`INTEROP_OBSERVED` in `gen_nvn_catalog.py`, see [section 9.8](#98-vendor-interop-nvx-media-libraries)) are appended after them: 538 rows. |
 | `tools/gen_nvn_catalog.py` | generator | Reads the NVN headers from an **external** `nnheaders` checkout and `nvn_main.txt`; writes the two files below. Deterministic: rerunning rewrites byte-identical files. The JSON catalogue is not committed; `--emit-json FILE` writes it on request. |
 | `nvn_types.h` | `src/catalog/` (generated) | A self-contained C++ view of the NVN types: scalar aliases with guest ABI widths, enums (enumerator names without the `NVN_<ENUM>_` prefix), bit-flag helpers, opaque object structs with their **header** sizes, plain structs, and the table of `nvnDeviceGetInteger` answers of a retail Switch. |
 | `nvn_api_table.inc` | `include/nvnvk/` (generated) | The X-macro `NVN_API(name, ret_kind, object_kind, arg_kinds...)`, included by the public `catalog.h`. Argument kinds say which register class an argument is in: `VOID BOOL INT32 UINT32 INT64 UINT64 FLOAT ENUM PTR FUNC_PTR OBJ_PTR STRUCT_PTR STRUCT_BY_VALUE`, or `UNKNOWN_SIG`. |
@@ -50,7 +50,7 @@ python3 tools/gen_nvn_vk_api.py  --nnheaders /path/to/nnheaders
 
 `tools/regen-check.sh --nnheaders DIR` regenerates everything that can be regenerated offline into a temporary directory and compares it with the tree.
 
-**Where the signatures come from**, in order of trust (the `sig_source` field of the generator's catalogue), with the counts for the 535 names **[measured: counted in the catalogue before the JSON was dropped from the tree]**:
+**Where the signatures come from**, in order of trust (the `sig_source` field of the generator's catalogue), with the counts for the 538 names **[measured for the 535 of `nvn_main.txt`: counted in the catalogue before the JSON was dropped from the tree; the 3 `observed` rows were added afterwards]**:
 
 | Source | Names | Meaning |
 |---|---|---|
@@ -59,6 +59,7 @@ python3 tools/gen_nvn_vk_api.py  --nnheaders /path/to/nnheaders
 | `cpp_decl` | 6 | a C++ class method declaration whose definition is commented out in the headers |
 | `bootstrap` | 1 | `nvnBootstrapLoader`, the import of the SDK, not an NVN function |
 | `unknown` | 32 | in **no** header: the game's NVN is newer than the reconstructed headers (version **53.105**). They are declared `UNKNOWN_SIG`; a few with an obvious meaning (window and event getters, checkpoints) have **inferred** signatures in `OVERRIDES` of `gen_nvn_vk_api.py`, marked `// @note: [INFERENCE]`. |
+| `observed` | 3 | the NVX interop names `nvnTextureGetNvRmSurfaceNVX`, `nvnSyncGetNvRmSyncNVX`, `nvnSyncInitializeFromNvRmSyncNVX`: in no header; signatures from static analysis of the real driver (SDK 16.2) and of the media library that calls them |
 
 For `UNKNOWN_SIG` names, the default dispatcher handler logs registers `x0..x7` on the first calls (first 3 calls of each name, then every 1000th) and returns 0. That is how their real argument values were found.
 
@@ -217,15 +218,15 @@ These arrive by pointer as parameters and have fixed layouts in `nvn_types.h`:
 
 ## 5. What is implemented, stubbed, and not implemented
 
-Of the **535** catalogued names **[measured: scan of the sources with the generator's own status rules]**:
+Of the **538** catalogued names **[measured: scan of the sources with the generator's own status rules; the 3 interop rows counted by hand]**:
 
 | Status | Count | What it means |
 |---|---|---|
-| **Implemented** | 427 | a real definition under `api/` (also counted: the two forwards `nvnTextureFlushTexels` / `nvnTextureInvalidateTexels`, which go to the texture backing the layer installs at device creation; the generator's own table labels those two "not yet" and prints 425 / 87 / 23, which is the old milestone wording) |
+| **Implemented** | 428 | a real definition under `api/` (also counted: the two forwards `nvnTextureFlushTexels` / `nvnTextureInvalidateTexels`, which go to the texture backing the layer installs at device creation; the generator's own table labels those two "not yet", which is the old milestone wording) |
 | **Stub** | 87 | `api/nvn_vk_api_stubs.cpp`: nothing to do on Vulkan. Debug labels, markers, checkpoints, memory statistics and callbacks of the guest-visible command/control memory (commands are recorded in host vectors), hardware cache hints (ZCull, tiled cache, sub-pixel precision, conservative raster, color reduction, ...), storage-class ABI hints, GL interop, and the two hook-owned names. `nvnDeviceRegisterFastClear*` return true. Anything that changes rendering results is *not* in this file. |
-| **Not implemented** | 21 | generated loud stubs (below) |
+| **Not implemented** | 23 | generated loud stubs (below) |
 
-The **21 not-implemented functions** (`nvn_vk_api_unimplemented.cpp`) are: `nvnCommandBufferBind{Images,SeparateSamplers,SeparateTextures,StorageBuffers,Textures,UniformBuffers}Deferred`, `nvnCommandBufferDispatchComputeIndirect`, `nvnCommandBufferDrawTexture`, `nvnCommandBufferMultiDrawArraysIndirectCount`, `nvnCommandBufferMultiDrawElementsIndirectCount`, `nvnCommandBufferSetProgramSubroutines`, `nvnCommandBufferSetProvokingVertexMode`, `nvnMemoryPoolMapVirtual`, `nvnMultisampleStateGetSampleLocationsGrid`, `nvnMultisampleStateSetSampleLocations`, `nvnProgramSetSampleShading`, `nvnProgramSetSubroutineLinkage`, `nvnTextureBuilderGetSparseTileLayout`, `nvnTextureBuilderGetViewOffset`, `nvnTextureGetSparseTileLayout`, `nvnTextureGetViewOffset`. The "Deferred" bind variants, `SetProvokingVertexMode` and `TextureBuilderGetViewOffset` are among the 32 names with no header signature.
+The **23 not-implemented functions** (`nvn_vk_api_unimplemented.cpp`) are: `nvnCommandBufferBind{Images,SeparateSamplers,SeparateTextures,StorageBuffers,Textures,UniformBuffers}Deferred`, `nvnCommandBufferDispatchComputeIndirect`, `nvnCommandBufferDrawTexture`, `nvnCommandBufferMultiDrawArraysIndirectCount`, `nvnCommandBufferMultiDrawElementsIndirectCount`, `nvnCommandBufferSetProgramSubroutines`, `nvnCommandBufferSetProvokingVertexMode`, `nvnMemoryPoolMapVirtual`, `nvnMultisampleStateGetSampleLocationsGrid`, `nvnMultisampleStateSetSampleLocations`, `nvnProgramSetSampleShading`, `nvnProgramSetSubroutineLinkage`, `nvnSyncGetNvRmSyncNVX`, `nvnSyncInitializeFromNvRmSyncNVX`, `nvnTextureBuilderGetSparseTileLayout`, `nvnTextureBuilderGetViewOffset`, `nvnTextureGetSparseTileLayout`, `nvnTextureGetViewOffset`. The "Deferred" bind variants, `SetProvokingVertexMode` and `TextureBuilderGetViewOffset` are among the 32 names with no header signature; the two NvRmSync names return false (see [section 9.8](#98-vendor-interop-nvx-media-libraries)).
 
 **What "not implemented" does**: `ReportNotImplemented` logs an **error naming the function once** (then every 100 000th call), bumps a counter that appears in the periodic log line and in the final report, and the generated stub returns 0/false. The call is skipped; **the game keeps running**. The report lists the unimplemented functions in order of first call.
 
@@ -390,7 +391,7 @@ These notes explain *how NVN concepts map onto Vulkan* in this layer. They are t
 | `Sync` | a point on that timeline (`kUnfenced` until fenced) |
 | `nvnQueueFenceSync` | fences with the last submitted value; with async submit it is queued **behind** the pending replays, and the sync carries a "pending fence" count so guest waits never see a stale value |
 | `nvnCommandBufferFenceSync` | fenced with the timeline value of the submission that contains it (may complete slightly later than the exact command, never earlier) |
-| `nvnSyncWait` | CPU wait on the timeline; results `ALREADY_SIGNALED` / `CONDITION_SATISFIED` / `TIMEOUT_EXPIRED` / `FAILED`. In the reference trace, 6843 of 6846 waits were already signalled. |
+| `nvnSyncWait` | CPU wait on the timeline; results `ALREADY_SIGNALED` / `CONDITION_SATISFIED` / `TIMEOUT_EXPIRED` / `FAILED`. In the reference trace, 6843 of 6846 waits were already signalled. Timeout 0 polls, `~0` waits forever. From a guest thread a wait longer than a short host-side slice continues as kernel sleeps of that thread when the host supports it ([section 9.9](#99-blocking-waits-and-the-guest-scheduler)). |
 | `nvnQueueWaitSync` | does not touch the GPU (one queue plus a global barrier at every batch start order everything); blocks the calling thread until the sync has been fenced |
 | `nvnQueueFinish` | drains the replay queue, waits for the last submitted value, collects garbage, reads back mirrored pools |
 | `Event` | a 32-bit word in a CPU-visible pool. A CPU `nvnEventSignal` writes it immediately; a `SignalEvent` in a command buffer runs on the context's **host-op worker thread** once the GPU finished that submission. |
@@ -456,6 +457,42 @@ Why import: zero copy, always coherent (NVIDIA exposes a host-coherent type for 
 - Transform feedback maps to `VK_EXT_transform_feedback`: `BindTransformFeedbackBuffer` records bindings, `Begin`/`End` are logical state, a capture opens at the first draw of a program with a stream-out layout (the layout is read from the program control section and turned into `Xfb*` decorations by the translator, see [shader-translation.md](shader-translation.md)), counter 0 is written straight into the game's counter buffer, and a capture can span passes and submissions (closed at a pass end, resumed from the counters at the next draw). Stream-out programs are drawn as `POINTS` and need a statically written `PointSize`. `DrawTransformFeedback` uses `vkCmdDrawIndirectByteCountEXT`; the byte-count semantic of the counter is **[inferred]** (the supported game never calls `DrawTransformFeedback`, `Pause` or `Resume`; they are covered only by a standalone GPU test). Layouts the parser does not understand (several vectors per buffer, a start component, position capture) are reported and the stage fails to translate rather than guess.
 
 *Sources: src/nvn_vk_commands.h; src/nvn_vk_executor.{h,cpp}; src/nvn_vk_barrier_logic.h; src/nvn_vk_draw.cpp; src/nvn_vk_memory_pool.cpp; src/nvn_vk_xfb.cpp; src/api/nvn_vk_api_device.cpp (submit, fence, wait)*
+
+### 9.8 Vendor interop (NVX): media libraries
+
+A game's media library (video playback) does not draw movie frames through NVN: it asks NVN for the platform description of a texture and
+lets the console's video decoder and image converter write the frames straight into the texture's memory. The real driver's calls
+were read from the driver and the media library of one SDK (16.2) **[static analysis; trace of the real driver]**:
+
+| Name | Here |
+|---|---|
+| `nvnTextureGetNvRmSurfaceNVX(texture, unused, out)` | fills the 0x58-byte `NvRmSurface` (`src/nvn_vk_nvrm.{h,cpp}`): width/height, the `NvColorFormat` code of the texture format (8 formats have codes, others 0), layout (pitch or block linear), pitch, the pool's platform memory handle (`Host::CreateNvRmMemHandle`, created once per pool, released at `nvnMemoryPoolFinalize`), offset, kind, block height and size, with the geometry of `texture_layout.h`. The pool memory becomes authoritative for that texture (like `nvnTextureFlushTexels`): the frames the engines write reach the image through the texture backing once the host reports the writes (`NvnVk::OnHostWrite`). |
+| `nvnSyncGetNvRmSyncNVX`, `nvnSyncInitializeFromNvRmSyncNVX` | not implemented (loud, return false): the media library resolves them but calls them only through a callback slot the observed title never sets |
+
+The movie textures are created with `VIDEO_DECODE` (tiles of 2 GOBs) in pools without CPU access; the host side (nvn-native) creates the
+handle with the guest's own memory-handle service and forwards the engines' writes after they land.
+
+### 9.9 Blocking waits and the guest scheduler
+
+The real driver blocks a waiting thread in a kernel wait; the other threads of its CPU core run meanwhile. A layer call runs on the host
+thread of the emulated core that made it, so a host-side wait inside a call holds the **whole emulated core**. With a host that implements
+`Host::DeferGuestSleep` / `DeferGuestRetry` ([hosting.md](hosting.md#38-guest-scheduling-deferguestsleep-and-deferguestretry)) the layer's two
+long waits sleep the guest thread in the host's emulated kernel instead:
+
+- **acquire frame pacing** (`nvnWindowAcquireTexture`, [pacing.md](pacing.md)): the pacing time is requested as a sleep after the call; the
+  window slot is stamped with the resume time;
+- **`nvnSyncWait`**: up to 0.3 ms on the host, then the guest sleeps 0.5 ms and calls again (the host repeats the call with the original
+  arguments). The library recognises the repeated call by guest thread id and sync address, keeps the first call's deadline (a finite
+  timeout is not restarted by the repeats) and reports a met condition as `CONDITION_SATISFIED`. Timeout 0 polls and never sleeps.
+  The logic is `src/nvn_vk_guest_wait.h` (unit test `tests/units/test_guest_wait.cpp`).
+
+Measured on the title movie of the second title (eow-nvn): with host-side waits its render thread spent 24.9 of 29 s inside NVN calls on
+the core where the movie decoder threads live, the decoder ran at the game's frame rate, every frame arrived late and was dropped (2
+frames shown); with guest sleeps 1055 frames were shown, the wake-up latency of a decoder wait dropped from 15.9 ms to 0.5 ms (the value
+of Eden's own GPU path) and the title screen matches Eden's path (SSIM ~0.94 at matched times, the movie is animated in both)
+**[measured, n = 1 run each]**. `NVNVK_GUEST_SLEEP=0` restores the host-thread waits.
+
+*Sources: src/nvn_vk_nvrm.{h,cpp}; src/api/nvn_vk_api_texture.cpp; src/nvn_vk_memory_pool.cpp; src/nvn_vk_sync.cpp; src/nvn_vk_guest_wait.h; src/nvn_vk_window.cpp (PaceAcquire)*
 
 ## 10. Changing the API surface
 

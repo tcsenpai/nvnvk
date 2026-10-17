@@ -164,8 +164,10 @@ Required: `Memory()` and `Log(level, line)` (any thread). Everything else has a 
 | `OnFrameDisplayed()` | nothing | called on the presenting thread after every game present |
 | `IsPaused()` | false | while true, a missing present is not a stall (the watchdog is quiet) |
 | `DescribeGuest()` | empty | text for the "guest threads" section of a stall dump |
-| `CurrentGuestThreadId()` | 0 | only called while the call timeline records |
+| `CurrentGuestThreadId()` | 0 | the id of the guest thread on the calling core: the call timeline, and the recognition of repeated calls of a guest-kernel wait (section 3.8); 0 disables that |
 | `HostWriteBlock(addr, src, len)` | false | write guest memory through the host's *own* write path, for the write-tracking self test |
+| `DeferGuestSleep(ns)` / `DeferGuestRetry(ns)` | false: unsupported | sleep the calling guest thread in the host's kernel after the current call (section 3.8) |
+| `CreateNvRmMemHandle(address, size)` / `FreeNvRmMemHandle(handle)` | 0: none | a platform memory handle for a pool, for media libraries (section 3.9) |
 
 `Config` (plain data, copied by `Initialize`): `cache_dir`, `preferred_device_index` / `preferred_device_name`, `enable_validation`,
 `report_path`, `summary_path`, `allow_env_overrides`, `nvn_sdk_version` (the game's NVN SDK version, e.g. `"16.2.0"`, read by the host from
@@ -203,7 +205,34 @@ NvnVk::Shutdown();        // waits for the device, destroys every NVN object, th
 `Shutdown` must run while the window (and whatever `CreateSurface` used) is still alive. It is idempotent. A guest thread blocked inside an
 NVN call must not keep the host from stopping the guest: that is what `BeginShutdown` is for.
 
-### 3.8 Other entry points
+### 3.8 Guest scheduling: `DeferGuestSleep` and `DeferGuestRetry`
+
+`Call` runs on the host thread of the emulated core that made the call. A wait inside `Call` therefore holds the **whole emulated core**: no
+other guest thread of that core runs until it returns, while the real driver would block only the calling thread in a kernel wait. The
+library has two such waits, the acquire frame pacing and `nvnSyncWait`. A host whose kernel can put a guest thread to sleep implements
+**[header]**:
+
+- `DeferGuestSleep(ns)`: after the current call returns to the guest, the calling guest thread sleeps `ns` nanoseconds in the host's
+  kernel; the guest then sees the call return (with its result). Several requests in one call add up.
+- `DeferGuestRetry(ns)`: the same sleep, then the guest calls the **same function again with the same arguments** (the current call's
+  result is discarded). The library recognises the repeated call by `CurrentGuestThreadId()` plus the arguments, so the host must also
+  implement that.
+
+Both are only called from a guest core thread inside `Call`; returning false means "unsupported" and the library waits on the calling host
+thread instead (the behaviour before nvnvk 0.4.0, also selected by `NVNVK_GUEST_SLEEP=0`). nvn-native implements them with two pieces of
+guest code in its hook trampoline page (`svcSleepThread`, then a return to the caller or a branch back to the NVN thunk), selected after
+`Call` returns. Why it matters, with measurements: [nvn-layer.md](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler).
+
+### 3.9 Media interop: `CreateNvRmMemHandle`
+
+`nvnTextureGetNvRmSurfaceNVX` gives the guest's media library the platform description of a texture, including a platform memory handle
+of its pool (on the console an nvmap handle). `CreateNvRmMemHandle(address, size)` must return such a handle for guest memory
+`[address, address + size)`, valid for the guest's own memory-handle services and engines (video decoder, image converter); 0 = none (the
+surface then carries handle 0). The library asks once per pool and calls `FreeNvRmMemHandle` in `nvnMemoryPoolFinalize`, before the guest frees
+the storage. The engines write frames into that memory behind the guest's back: the host must report those writes with `OnHostWrite`
+(section 3.5) after they land. See [nvn-layer.md](nvn-layer.md#98-vendor-interop-nvx-media-libraries).
+
+### 3.10 Other entry points
 
 `GetCounters()` (calls, presents, not-implemented, uncataloged), `BuildReport(title)` / `BuildSummary(title)` (text), `WriteReports(title)`
 (rewrite the report files now; a host calls it when the guest aborts), `DumpDiagnosis(reason)` (a stall-style diagnosis into the log and the
@@ -271,9 +300,9 @@ to `NVNVK_<X>`, `EDEN_HITCH[_MS]` to `NVNVK_HITCH[_MS]`) before `Initialize`; th
 ## 5. Checklist for a new game
 
 Nothing in nvnvk changes to host another title: the library is written against the NVN API, not against one game. What changes is the host's
-interceptor and its per-game knowledge. What is known: **one title has been run, and it calls 251 of the 535 functions; the other 284 are
-untested** (427 of the 535 have an implementation, 87 are no-op stubs and 21 are loud skips, see [nvn-layer.md](nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented);
-an implementation that was never called is still untested).
+interceptor and its per-game knowledge. What is known: **two titles have been run; the first calls 251 of its 535 catalogued functions, the
+rest are untested** (428 of the 538 catalogued names have an implementation, 87 are no-op stubs and 23 are loud skips, see [nvn-layer.md](nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented);
+an implementation that was never called is still untested). A title with pre-rendered movies needs the host's media interop (section 3.9).
 
 1. **Find and verify the loader hook.** Locate the guest's `nvnBootstrapLoader` import (it is an imported symbol, so it can be found
    generically) and verify the instruction words at the patch site *before* arming anything; a hook that fires on the wrong build can corrupt

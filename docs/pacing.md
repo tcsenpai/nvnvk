@@ -79,6 +79,12 @@ Two extra rules make the acquire grid *slower* than the game's own interval at t
 * **Boot protection**: for the first 12 s after the first paced acquire the grid is never shorter than 2 frames (`NVNVK_BOOT_PACE_MS`, 0 = off). The background is in the game's repository (za-nvn: `docs/re/boot-race.md`; not part of this repository). Evidence (za-nvn game executable): at 60 fps mode 2 null-jump crashes in 37 boots against 0 in 55 at 30 fps mode, one-sided Fisher p = 0.16, i.e. **not significant**; 30/30 clean boots afterwards. The measurement records themselves say this restores the validated boot conditions and is *not proven* to be the cause.
 * **Load protection**: while the host CPU is saturated (PSI `some` avg10 >= 10 %) *and* the game creates NVN objects faster than 30 per second, the grid is held at the 30 fps one for 2.5 s after the last such interval (`NVNVK_LOAD_PACE_*`). On an unloaded host it is deliberately not applied, because there an ungated hold made early title -> station loads fail (5/20 vs 0/45 in the notes, p = 0.002; the cause of that is unknown). Under artificial CPU starvation (16-32 busy loops) cold-cache boots hung in 6 of 21 runs without the hold and in 1 of 22 with its variants (the PSI-gated one: 1 of 6; Fisher p = 0.04 / 0.02 for the ungated variants); at normal load no hang was seen in 45 cold boots. The exact lost hand-off inside the game is **not identified**.
 
+**How the acquire wait blocks.** With a host that implements `Host::DeferGuestSleep` (nvn-native does) the pacing wait is a kernel sleep of
+the render thread after the call: the other guest threads of its emulated core run meanwhile, as on the console, where the real driver
+blocks the thread in a kernel wait. Before 0.4.0 (and with `NVNVK_GUEST_SLEEP=0`) the call slept on the host thread of the emulated core,
+which held every guest thread of that core for the length of the wait; the boot and load protection above were measured that way. See
+[nvn-layer.md](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler).
+
 *Sources: src/nvn_vk_window.cpp (Acquire, PaceAcquire, PaceTo, PaceCatchupLagMs)*
 
 ## 3. The 60 fps mode and the game's frame-rate selector
@@ -330,6 +336,7 @@ The user-facing surface is the config file and the launcher's command line (see 
 | `NVNVK_PACE_LEAD_MS`, `NVNVK_PACE_BUFFER_MS`, `NVNVK_PRESENT_TIMING_LEAD_MS` | lead and standing buffer of `quantised`; lead of `timed` |
 | `NVNVK_BOOT_PACE_MS`, `NVNVK_LOAD_PACE_RATE`, `NVNVK_LOAD_PACE_HOLD_MS`, `NVNVK_LOAD_PACE_PSI` | boot and load protection (0 disables the corresponding rule) |
 | `NVNVK_NO_ACQUIRE_PACING=1` | A/B switch: no acquire pacing at all (not for normal play: see boot race) |
+| `NVNVK_GUEST_SLEEP=0` | pacing (and `nvnSyncWait`) wait on the host thread of the emulated core instead of a guest kernel sleep |
 | `NVNVK_TELEMETRY=<file>`, `NVNVK_PACING_LOG=<csv>` | telemetry CSV; the older per-present log |
 | `NVNVK_BENCH_NOPRESENT=1\|<file>` | benchmark only: no acquire and no `vkQueuePresentKHR` (from the moment `<file>` exists); the frame is still blitted and the 60 fps grid kept |
 | `NVNVK_SIM_VBLANK_HZ`, `NVNVK_PACE_TEST_JITTER_MS` | test rigs, see section 9 |

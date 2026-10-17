@@ -200,6 +200,7 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_FORCE_INTERVAL` | 0 (the game's value) | `nvn_vk_window.cpp` | `n >= 1`: the present interval the layer uses instead of what the game passes to `nvnWindowSetPresentInterval`. |
 | `NVNVK_FORCE_INTERVAL_VISIBLE` | off | `nvn_vk_window.cpp` | `1`: `nvnWindowGetPresentInterval` also returns the forced interval. |
 | `NVNVK_NO_ACQUIRE_PACING` | off | `nvn_vk_window.cpp` | Any value: do not pace `nvnWindowAcquireTexture` (A/B switch). |
+| `NVNVK_GUEST_SLEEP` | on | `nvn_vk_sync.cpp`, `nvn_vk_window.cpp` | `0`: the acquire frame pacing and `nvnSyncWait` wait on the host thread of the emulated core (the behaviour before 0.4.0) instead of sleeping the guest thread in the host's kernel (`Host::DeferGuestSleep` / `DeferGuestRetry`, see [hosting.md](hosting.md#38-guest-scheduling-deferguestsleep-and-deferguestretry)). No effect when the host does not implement them. |
 | `NVNVK_BOOT_PACE_MS` | 12000 | `nvn_vk_pace_test.cpp`, `nvn_vk_window.cpp` | For this long after the first acquire the acquire grid is never shorter than the 30 fps one (a boot protection needed by one title); `0` = off. |
 | `NVNVK_BOOT_PACE_TEXTURES` | 0 | `nvn_vk_window.cpp` | `n > 0`: the boot protection also ends `NVNVK_BOOT_PACE_AFTER_MS` after the game has created `n` textures (whichever comes first); `0` = time only. |
 | `NVNVK_BOOT_PACE_AFTER_MS` | 1000 | `nvn_vk_window.cpp` | Delay after the `NVNVK_BOOT_PACE_TEXTURES` count is reached. |

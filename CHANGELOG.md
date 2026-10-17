@@ -8,6 +8,39 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
+## [Unreleased]
+
+Pre-rendered movies of the second title (eow-nvn) play: its media library gets the platform description of its movie textures, and the
+layer's blocking waits no longer hold the guest's emulated core.
+
+### Added
+
+- **Vendor interop (NVX)**: `nvnTextureGetNvRmSurfaceNVX` fills the 0x58-byte `NvRmSurface` of a texture (geometry, colour-format code,
+  layout, pitch, kind, block height, size and the pool's platform memory handle from the new optional `Host::CreateNvRmMemHandle` /
+  `FreeNvRmMemHandle`, released in `nvnMemoryPoolFinalize`); the pool memory becomes authoritative for that texture, so frames the video
+  engines write (reported by the host with `OnHostWrite`) reach the image. `nvnSyncGetNvRmSyncNVX` and `nvnSyncInitializeFromNvRmSyncNVX`
+  are catalogued as loud not-implemented (false). The catalogue has 538 rows (generator source `observed` for the three NVX names).
+  Unit tests `NvRmSurface*`, GPU test `ExecutorNvRmSurfaceInterop`.
+- **Guest kernel sleeps for blocking waits**: new optional `Host::DeferGuestSleep(ns)` / `DeferGuestRetry(ns)`. The acquire frame pacing
+  sleeps the render thread in the host's kernel after the call, and `nvnSyncWait` waits at most 0.3 ms on the host before it continues
+  as 0.5 ms kernel sleeps with the call repeated by the guest (series keyed by guest thread id and sync address, the first call's deadline
+  kept, a met condition on a repeated call reported as `CONDITION_SATISFIED`; logic in `src/nvn_vk_guest_wait.h`). A host-side wait inside
+  a call holds the whole emulated core: on the second title's title movie the decoder threads that share the render thread's core then
+  decoded at the game's frame rate and every movie frame was dropped (2 shown; 1055 with guest sleeps, wake-up latency of a decoder wait
+  15.9 -> 0.5 ms). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits. Report lines: acquire pacing waits slept in the guest kernel,
+  `nvnSyncWait` calls continued after a guest kernel sleep. Unit tests `GuestWait*`, GPU test `ExecutorSyncGuestRetry`.
+
+### Fixed
+
+- `nvnSyncWait` with a timeout that does not fit the clock (large values other than `~0`) no longer wraps into the past and times out at
+  once: such timeouts saturate to "forever".
+
+### Documentation
+
+- `hosting.md` sections 3.8 (guest scheduling) and 3.9 (media interop) and the `Host` table; `nvn-layer.md` sections 9.8 (vendor interop)
+  and 9.9 (blocking waits and the guest scheduler), catalogue counts; `pacing.md` (how the acquire wait blocks); `dev-switches.md`
+  (`NVNVK_GUEST_SLEEP`); `testing.md`.
+
 ## [0.3.0] - 2026-10-17
 
 A second title runs on the layer (through the eow-nvn game repository): its gameplay picture matches Eden's own GPU path (SSIM 0.99)
