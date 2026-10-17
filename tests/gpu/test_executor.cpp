@@ -269,6 +269,44 @@ GPU_TEST(ExecutorLifecycle) {
     e.Shutdown();
 }
 
+// A game stopped mid-frame: its command buffers are still recording when the layer shuts down (Runtime::Shutdown without
+// EndRecording / Finalize), and their recorded commands reference pools and textures. Neither the recording thread's command
+// buffer lookup cache nor that of a thread that already exited may keep them (and their VkBuffer / VkImage) alive past
+// vkDestroyDevice: VUID-vkDestroyDevice-device-05137, counted by Env::Shutdown under NVNVK_VALIDATION=1.
+GPU_TEST(ExecutorShutdownWhileRecording) {
+    ExecutorValidationGuard validation_guard_;
+    Env e;
+    CHECK(e.Init(BaseConfig()));
+    if (!e.ready) return;
+    using F = Nvn::MemoryPoolFlags;
+    NvnVk::Runtime& rt = NvnVk::Runtime::Get();
+    Pool src = e.MakePool(1 << 20, static_cast<u32>(F::CPU_UNCACHED) | static_cast<u32>(F::GPU_CACHED));
+    Pool worker_src = e.MakePool(1 << 20, static_cast<u32>(F::CPU_UNCACHED) | static_cast<u32>(F::GPU_CACHED));
+    Tex target = e.MakeTexture({});
+    CHECK((src.obj && worker_src.obj && target.ok));
+    const std::weak_ptr<NvnVk::MemoryPool> src_obj = rt.pools.Find(src.obj);
+    const std::weak_ptr<NvnVk::MemoryPool> worker_src_obj = rt.pools.Find(worker_src.obj);
+    const std::weak_ptr<NvnVk::Texture> target_obj = rt.textures.Find(target.obj);
+
+    // this thread: recording, never ended
+    Rec r(e);
+    r.SetRT(target);
+    r.Clear(0.25f, 0.5f, 0.75f, 1.0f);
+    A::nvnCommandBufferCopyBufferToBuffer(r.cb, src.addr, e.host.addr, 256, 0);
+    // a render worker that recorded and exited without ending its command buffer
+    const u64 worker_cb = e.NewCmdBuf();
+    std::thread worker([&] {
+        A::nvnCommandBufferBeginRecording(worker_cb);
+        A::nvnCommandBufferCopyBufferToBuffer(worker_cb, worker_src.addr, e.host.addr + 256, 256, 0);
+    });
+    worker.join();
+
+    e.Shutdown();
+    CHECK(src_obj.expired());
+    CHECK(worker_src_obj.expired());
+    CHECK(target_obj.expired());
+}
+
 // =====================================================================================================
 // (2) clears and copies with exact readback
 // =====================================================================================================

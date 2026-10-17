@@ -36,12 +36,15 @@ u64 g_validation_warnings = 0;
 bool g_validation_active = false;
 
 void Env::Shutdown() {
+    // The context's own count plus what the teardown reports (vkDestroyDevice: objects still alive), counted process-wide.
+    const u64 before_teardown = NvnVk::Context::ProcessValidationErrorCount();
     if (NvnVk::Context* c = NvnVk::GetContext()) {
         g_validation_errors += c->ValidationErrorCount();
         g_validation_warnings += c->ValidationWarningCount();
         g_validation_active = g_validation_active || c->ValidationActive();
     }
     NvnVk::ShutdownRuntime();
+    g_validation_errors += NvnVk::Context::ProcessValidationErrorCount() - before_teardown;
     ready = false;
 }
 

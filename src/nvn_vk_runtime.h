@@ -154,6 +154,20 @@ private:
     u64 next_synthetic_{0x4000'0000'0000'0000ull};
 };
 
+/// One thread's cache of command buffer lookups (api/nvn_vk_api_commands.cpp: every nvnCommandBuffer* call resolves its command
+/// buffer through it). It owns references, and a thread never destroys it (not even when it exits), so a cached command buffer,
+/// with the recorded commands and through them the pools / textures they reference, would outlive the registry: Runtime::Shutdown
+/// drops the references of every thread's cache before the objects and the context go.
+struct CommandBufferLookupCache {
+    struct Entry {
+        u64 addr{0};
+        u64 generation{0};
+        std::shared_ptr<CommandBuffer> cb;
+    };
+    std::array<Entry, 8> entries;
+    std::shared_ptr<CommandBuffer> keep; ///< NVNVK_REC_FAST=0 / canary path: the reference lives to the next call of the thread
+};
+
 class Runtime {
 public:
     static Runtime& Get();
@@ -228,8 +242,17 @@ public:
     /// Copy GPU-written mirrored pools back to guest memory (after the GPU is known idle).
     void ReadbackMirrored();
 
+    // ---- command buffer lookup caches ---------------------------------------------------------------
+    /// The calling thread's cache (created and registered on its first call).
+    CommandBufferLookupCache& ThreadCommandBufferCache() {
+        static thread_local CommandBufferLookupCache* const cache = NewCommandBufferCache();
+        return *cache;
+    }
+
 private:
     Runtime() = default;
+    CommandBufferLookupCache* NewCommandBufferCache();
+    void DropCommandBufferCaches();
     // Command handles: striped by handle so the RenderWorkers registering / resolving / releasing their lists do not share one mutex.
     static constexpr std::size_t kHandleShards = 32;
     struct alignas(64) HandleShard {
@@ -245,6 +268,8 @@ private:
     std::vector<std::shared_ptr<CommandList>> deferred_;
     std::mutex mirrored_mutex_;
     std::vector<std::weak_ptr<MemoryPool>> mirrored_;
+    std::mutex cmdbuf_caches_mutex_;
+    std::vector<CommandBufferLookupCache*> cmdbuf_caches_; ///< every thread's cache; never freed (see CommandBufferLookupCache)
 };
 
 /// Embedding API (SetGuestMemory / Mem live in nvn_vk_guest_memory.h).

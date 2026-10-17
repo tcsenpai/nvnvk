@@ -216,6 +216,9 @@ public:
     // ---- validation -------------------------------------------------------------------------------
     [[nodiscard]] bool ValidationActive() const { return validation_active_; }
     [[nodiscard]] u64 ValidationErrorCount() const { return validation_errors_.load(); }
+    /// Validation errors of every context of the process, including those reported while a context is destroyed (objects still
+    /// alive at vkDestroyDevice), which no context counter outlives (tests).
+    [[nodiscard]] static u64 ProcessValidationErrorCount();
     [[nodiscard]] u64 ValidationWarningCount() const { return validation_warnings_.load(); }
     void OnValidationMessage(bool is_error, bool is_warning, const char* text);
 

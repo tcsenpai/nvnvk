@@ -14,20 +14,15 @@ namespace {
 /// Command buffer of a guest address (nullptr + Error when none). The recording thread of a command buffer calls this for every
 /// nvnCommandBuffer* function: a per-thread cache (keyed by guest address, validated by the table's generation counter, which every
 /// Insert / Erase bumps) replaces the shared lock + hash lookup + shared_ptr copy of the table. The cache owns a reference, so the
-/// returned pointer stays valid for the rest of the call; entries are never destroyed with their thread (a leaked 8-entry array).
+/// returned pointer stays valid for the rest of the call; the caches are never destroyed with their thread, Runtime::Shutdown drops
+/// their references (CommandBufferLookupCache).
 CommandBuffer* CbLookup(std::uint64_t addr, const char* fn) {
+    CommandBufferLookupCache& cache = RT().ThreadCommandBufferCache();
     if (!RecFastPath() || Canary::Enabled()) {
-        static thread_local std::shared_ptr<CommandBuffer> keep; // old path: one lookup per call, the reference lives to the next call
-        keep = Need(RT().cmdbufs, addr, fn, "command buffer");
-        return keep.get();
+        cache.keep = Need(RT().cmdbufs, addr, fn, "command buffer"); // old path: one lookup per call
+        return cache.keep.get();
     }
-    struct Entry {
-        u64 addr{0};
-        u64 generation{0};
-        std::shared_ptr<CommandBuffer> cb;
-    };
-    static thread_local Entry* const cache = new Entry[8];
-    Entry& e = cache[(addr >> 3 ^ addr >> 8) & 7];
+    auto& e = cache.entries[(addr >> 3 ^ addr >> 8) & 7];
     const u64 generation = RT().cmdbufs.Generation();
     if (e.cb && e.addr == addr && e.generation == generation) {
         return e.cb.get();

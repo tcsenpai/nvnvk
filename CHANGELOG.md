@@ -45,6 +45,12 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
 - `LOWER_LEFT` window origin (the NVN default; the first game used `UPPER_LEFT`): NDC -1 maps to memory row 0 (unflipped viewport,
   inverted front face, scissors not flipped) and the present blit flips the picture. Before, every offscreen pass that a later pass
   sampled with texture coordinates came out vertically mirrored (title text upside down, scene mirrored about its centre line).
+- Shutdown with command buffers still recording (a game stopped mid-frame) destroys every Vulkan object before the device: the
+  per-thread command buffer lookup caches kept those command buffers, their recorded commands and the pools / textures these
+  reference alive past `vkDestroyDevice` (`VUID-vkDestroyDevice-device-05137`: VkBuffer / VkImage / VkDeviceMemory not destroyed;
+  a later drop of such a reference would have used the destroyed context). `Runtime::Shutdown` now drops the references of every
+  thread's cache. GPU test `ExecutorShutdownWhileRecording`; the GPU test harness now also counts validation errors reported during
+  the teardown (`Context::ProcessValidationErrorCount`).
 
 ### Changed
 - Universal descriptor set layout: 95 bindings (was 73). Translator ABI version 3 (new cache directory: the first run re-translates).

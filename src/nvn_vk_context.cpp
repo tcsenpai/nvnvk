@@ -1062,9 +1062,18 @@ u32 Context::FindMemoryType(u32 type_bits, VkMemoryPropertyFlags required, VkMem
     return fallback;
 }
 
+namespace {
+std::atomic<u64> g_process_validation_errors{0};
+} // namespace
+
+u64 Context::ProcessValidationErrorCount() {
+    return g_process_validation_errors.load();
+}
+
 void Context::OnValidationMessage(bool is_error, bool is_warning, const char* text) {
     if (is_error) {
         validation_errors_.fetch_add(1);
+        g_process_validation_errors.fetch_add(1);
         NVNVK_LOG_ERROR("VALIDATION: %s", text);
     } else if (is_warning) {
         validation_warnings_.fetch_add(1);

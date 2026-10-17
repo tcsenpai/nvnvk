@@ -136,8 +136,11 @@ void Runtime::Shutdown() {
     if (ctx) {
         ctx->WaitIdle();
     }
-    // Objects first (they reference the context), the context last.
+    // Objects first (they reference the context), the context last. The threads' command buffer lookup caches go before the
+    // command buffers: a command buffer still recording (the game stopped mid-frame) would otherwise keep its recorded commands,
+    // and the pools / textures they reference, alive past vkDestroyDevice.
     windows.Clear();
+    DropCommandBufferCaches();
     cmdbufs.Clear();
     {
         for (auto& shard : handle_shards_) {
@@ -172,6 +175,24 @@ void Runtime::Shutdown() {
     device_address = 0;
     ClearAllStructTables();
     Canary::LogSummary();
+}
+
+CommandBufferLookupCache* Runtime::NewCommandBufferCache() {
+    auto* cache = new CommandBufferLookupCache; // never freed: a thread exiting must not drop references after Shutdown
+    std::scoped_lock lock{cmdbuf_caches_mutex_};
+    cmdbuf_caches_.push_back(cache);
+    return cache;
+}
+
+void Runtime::DropCommandBufferCaches() {
+    // Shutdown runs with the guest stopped (or from its nvnDeviceFinalize): no other thread is inside an nvnCommandBuffer* call.
+    std::scoped_lock lock{cmdbuf_caches_mutex_};
+    for (CommandBufferLookupCache* cache : cmdbuf_caches_) {
+        for (auto& e : cache->entries) {
+            e = {};
+        }
+        cache->keep.reset();
+    }
 }
 
 u64 Runtime::RegisterCommandList(std::shared_ptr<CommandList> list, u64 owner_cmdbuf) {
