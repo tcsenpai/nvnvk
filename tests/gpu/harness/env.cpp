@@ -79,7 +79,8 @@ u64 Env::MakeBuffer(Pool& pool, u64 offset, u64 size) {
     return buf;
 }
 
-Tex Env::MakeTexture(const TexDesc& d) {
+Tex Env::MakeTexture(const TexDesc& d, Pool* in) {
+    Pool& pool = in ? *in : gpu;
     Tex t;
     t.desc = d;
     const u64 b = arena.Alloc(Nvn::kTextureBuilderSize);
@@ -112,12 +113,13 @@ Tex Env::MakeTexture(const TexDesc& d) {
     if (size == 0) {
         return t;
     }
-    const u64 off = gpu.Bump(size, align);
-    if (off + size > gpu.size) {
-        std::fprintf(stderr, "test GPU pool exhausted\n");
+    const u64 off = pool.Bump(size, align);
+    if (off + size > pool.size) {
+        std::fprintf(stderr, "test texture pool exhausted\n");
         return t;
     }
-    A::nvnTextureBuilderSetStorage(b, gpu.obj, static_cast<std::int64_t>(off));
+    t.offset = off;
+    A::nvnTextureBuilderSetStorage(b, pool.obj, static_cast<std::int64_t>(off));
     t.obj = arena.Alloc(Nvn::kTextureSize, 64);
     t.ok = A::nvnTextureInitialize(t.obj, b);
     return t;

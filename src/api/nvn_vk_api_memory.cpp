@@ -85,6 +85,7 @@ bool nvnMemoryPoolInitialize(std::uint64_t pool, std::uint64_t builder) {
 void nvnMemoryPoolFinalize(std::uint64_t pool) {
     if (auto p = RT().pools.Find(pool)) {
         RT().texture_backing->OnPoolFinalize(*p); // before the guest releases the storage: stops write tracking
+        p->ReleaseNvRmHandle();                   // likewise: the media engines must stop addressing that storage
     }
     if (auto p = RT().pools.Erase(pool)) {
         RT().addresses.Remove(*p);

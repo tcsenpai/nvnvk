@@ -216,6 +216,7 @@ bool MemoryPool::InitDeviceBuffer(bool host_staging) {
 }
 
 MemoryPool::~MemoryPool() {
+    ReleaseNvRmHandle();
     Runtime::Get().addresses.Remove(*this); // idempotent: finalized pools are already gone
     Context* c = &ctx;
     VkBuffer b = buffer;
@@ -238,6 +239,34 @@ MemoryPool::~MemoryPool() {
         }
         c->DestroyHostBuffer(st);
     });
+}
+
+u32 MemoryPool::NvRmHandle() {
+    std::scoped_lock lock(nvrm_mutex_);
+    if (!nvrm_requested_) {
+        nvrm_requested_ = true;
+        if (ctx.create_info.create_nvrm_mem_handle) {
+            nvrm_handle_ = ctx.create_info.create_nvrm_mem_handle(guest_storage, size);
+        }
+        if (nvrm_handle_ != 0) {
+            NVNVK_LOG_INFO("memory pool 0x%llx (+0x%llx bytes): platform memory handle %u for media engines",
+                           static_cast<unsigned long long>(guest_storage), static_cast<unsigned long long>(size),
+                           nvrm_handle_);
+        } else {
+            NVNVK_LOG_ERROR("memory pool 0x%llx (+0x%llx bytes): the host cannot create a platform memory handle; media "
+                            "engines (video decode) cannot write textures of this pool",
+                            static_cast<unsigned long long>(guest_storage), static_cast<unsigned long long>(size));
+        }
+    }
+    return nvrm_handle_;
+}
+
+void MemoryPool::ReleaseNvRmHandle() {
+    std::scoped_lock lock(nvrm_mutex_);
+    if (nvrm_handle_ != 0 && ctx.create_info.free_nvrm_mem_handle) {
+        ctx.create_info.free_nvrm_mem_handle(nvrm_handle_);
+    }
+    nvrm_handle_ = 0;
 }
 
 void MemoryPool::Flush(u64 offset, u64 len) {

@@ -55,6 +55,7 @@ struct TexDesc {
 struct Tex {
     u64 obj{};
     TexDesc desc;
+    u64 offset{}; ///< in its pool
     bool ok{};
 };
 
@@ -74,7 +75,8 @@ public:
 
     Pool MakePool(u64 size, u32 flags);
     u64 MakeBuffer(Pool& pool, u64 offset, u64 size);
-    Tex MakeTexture(const TexDesc& d);
+    /// A texture in `pool` (default: the CPU_NO_ACCESS pool `gpu`).
+    Tex MakeTexture(const TexDesc& d, Pool* pool = nullptr);
     void DestroyTexture(Tex& t);
 
     /// Allocates `size` bytes in the host pool; returns {gpu address, guest pointer}.

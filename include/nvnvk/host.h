@@ -89,6 +89,19 @@ public:
     /// Id of the guest thread running on the calling guest core (0 = unknown); only called when the timeline is recording.
     virtual std::uint32_t CurrentGuestThreadId() { return 0; }
 
+    // ---- media interop (optional) ---------------------------------------------------------------------------------------
+    /// A platform memory handle (the guest OS's nvmap handle, NvRmMemHandle) that covers guest memory [address, address + size).
+    /// nvnTextureGetNvRmSurfaceNVX hands it to the guest, whose media libraries then let the guest's video decoder / image
+    /// compositor engines write decoded frames into an NVN texture's storage. The host must report those engine writes like
+    /// any other host write (OnHostWrite) so that the texture's image picks them up. 0 = unsupported (the default).
+    virtual std::uint32_t CreateNvRmMemHandle(std::uint64_t address, std::uint64_t size) {
+        (void)address;
+        (void)size;
+        return 0;
+    }
+    /// Releases a handle of CreateNvRmMemHandle (from nvnMemoryPoolFinalize, before the guest frees the storage).
+    virtual void FreeNvRmMemHandle(std::uint32_t handle) { (void)handle; }
+
     // ---- self test -----------------------------------------------------------------------------------------------------
     /// Write guest memory through the host's OWN write path (the one HLE services and kernel copies use), not through
     /// Memory().HostPtr(): NVNVK_HOST_WRITE_SELFTEST uses it to prove that such writes reach OnHostWrite(). Default: unsupported.

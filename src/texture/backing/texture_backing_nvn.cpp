@@ -291,20 +291,8 @@ bool NvnTextureBacking::EnsureUpToDate(Texture& tex, VkCommandBuffer cmd, Resour
         } else {
             PoolTrack* pt = GetPoolTrack(pool);
             const DeviceTexFormat dev = ResolveDeviceFormat(ctx_, tex.params.format);
-            TextureLayout::TextureParams lp;
-            lp.target = tex.params.target;
-            lp.format = tex.params.format;
-            lp.flags = tex.params.flags;
-            lp.width = tex.params.width;
-            lp.height = tex.params.height;
-            lp.depth = tex.params.depth;
-            lp.levels = tex.params.levels;
-            lp.samples = tex.params.samples;
-            lp.stride = tex.params.stride;
-            lp.packaged.present = tex.params.has_packaged_layout;
-            std::copy(std::begin(tex.params.packaged_layout), std::end(tex.params.packaged_layout), lp.packaged.bytes.begin());
             ContentDesc d;
-            d.layout = TextureLayout::ComputeLayout(lp);
+            d.layout = TextureLayout::ComputeLayout(Texture::LayoutParams(tex.params));
             d.format = dev;
             if (!pt->source) {
                 LogOnce("no-range", "TextureBacking: pool write tracking is unavailable (WriteTracker::Register failed); "

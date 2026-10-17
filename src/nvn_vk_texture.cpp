@@ -263,10 +263,7 @@ Texture::~Texture() {
     });
 }
 
-Texture::StorageRequirements Texture::QueryStorage(const TextureParams& params) {
-    // NVN's answers are the real driver's block-linear / pitch-linear layout, independent of what Vulkan needs for the
-    // host image (the texels stay in pool memory in that layout): see texture_layout.h, verified against the real
-    // values of all 490 textures of the game.
+TextureLayout::TextureParams Texture::LayoutParams(const TextureParams& params) {
     TextureLayout::TextureParams lp;
     lp.target = params.target;
     lp.format = params.format;
@@ -279,7 +276,14 @@ Texture::StorageRequirements Texture::QueryStorage(const TextureParams& params) 
     lp.stride = params.stride;
     lp.packaged.present = params.has_packaged_layout;
     std::memcpy(lp.packaged.bytes.data(), params.packaged_layout, 8);
-    const TextureLayout::Layout layout = TextureLayout::ComputeLayout(lp);
+    return lp;
+}
+
+Texture::StorageRequirements Texture::QueryStorage(const TextureParams& params) {
+    // NVN's answers are the real driver's block-linear / pitch-linear layout, independent of what Vulkan needs for the
+    // host image (the texels stay in pool memory in that layout): see texture_layout.h, verified against the real
+    // values of all 490 textures of the game.
+    const TextureLayout::Layout layout = TextureLayout::ComputeLayout(LayoutParams(params));
     StorageRequirements out;
     if (!layout.valid) {
         NVNVK_LOG_ERROR("texture storage query: %s (target %u format %u flags 0x%x %dx%dx%d levels %d)",

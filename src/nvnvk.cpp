@@ -339,6 +339,8 @@ ContextCreateInfo MakeContextInfo(const Config& config, Host& host) {
     info.window_layout = [](WindowLayout& out) { return H().GetWindowLayout(out); };
     info.frame_displayed = [] { H().OnFrameDisplayed(); };
     info.display_refresh_hz = &DisplayRefreshHz;
+    info.create_nvrm_mem_handle = [](u64 address, u64 size) { return H().CreateNvRmMemHandle(address, size); };
+    info.free_nvrm_mem_handle = [](u32 handle) { H().FreeNvRmMemHandle(handle); };
     info.preferred_device_index = config.preferred_device_index;
     info.preferred_device_name = config.preferred_device_name;
     info.enable_validation = config.enable_validation;

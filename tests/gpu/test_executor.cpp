@@ -20,7 +20,10 @@
 #include "harness/env.h"
 #include "nvn_vk_builder_state.h"
 #include "test_framework.h"
+#include "texture/block_linear_cpu.h"
+#include "texture/guest_write_registry.h"
 #include "texture/tex_format.h"
+#include "texture_layout.h"
 
 using namespace harness;
 
@@ -885,6 +888,121 @@ GPU_TEST(ExecutorNotImplemented) {
     e.Finish();
     CHECK_EQ(NvnVk::NotImplementedCount(), b2 + 1);
     e.Shutdown();
+}
+
+// =====================================================================================================
+// vendor interop (NVX): a texture handed to the guest's media engines as an NvRmSurface
+// =====================================================================================================
+GPU_TEST(ExecutorNvRmSurfaceInterop) {
+    ExecutorValidationGuard validation_guard_;
+    struct Calls {
+        std::vector<std::pair<NvnVk::u64, NvnVk::u64>> created;
+        std::vector<NvnVk::u32> freed;
+    } calls;
+    NvnVk::ContextCreateInfo cfg = BaseConfig();
+    cfg.create_nvrm_mem_handle = [&calls](NvnVk::u64 address, NvnVk::u64 size) {
+        calls.created.emplace_back(address, size);
+        return NvnVk::u32{0x40};
+    };
+    cfg.free_nvrm_mem_handle = [&calls](NvnVk::u32 handle) { calls.freed.push_back(handle); };
+    NvnVk::UseDefaultBackends(true); // the real texture backing: pool memory -> image
+    Env e;
+    CHECK(e.Init(cfg));
+    if (!e.ready) {
+        NvnVk::UseDefaultBackends(false);
+        return;
+    }
+    const u32 flags = static_cast<u32>(Nvn::MemoryPoolFlags::CPU_UNCACHED) | static_cast<u32>(Nvn::MemoryPoolFlags::GPU_CACHED);
+    Pool media = e.MakePool(4ull << 20, flags);
+    CHECK(media.obj != 0);
+    const int W = 96, H = 54;
+    const u32 kVideoDecode = 0x2; // NVN_TEXTURE_FLAGS_VIDEO_DECODE
+    Tex t = e.MakeTexture({TextureTarget::_2D, Format::RGBA8, W, H, 1, 1, 0, kVideoDecode}, &media);
+    CHECK(t.ok);
+
+    // The texture was cleared by the GPU first (GPU-authoritative) ...
+    {
+        Rec r(e);
+        A::nvnCommandBufferClearTexture(r.cb, t.obj, 0, 0, PutFloats(e, {0, 0, 1, 1}), 0xF);
+        e.Submit({r.End()});
+        e.Finish();
+    }
+    // ... then a media library asks for its surface.
+    const u64 surf = e.arena.Alloc(0x58 + 16, 16);
+    std::memset(e.arena.HostPtr(surf, 0x58 + 16), 0xEE, 0x58 + 16);
+    A::nvnTextureGetNvRmSurfaceNVX(t.obj, 0, surf);
+    const u8* s = e.arena.HostPtr(surf, 0x58 + 16);
+    auto u32at = [&](int off) {
+        std::uint32_t v;
+        std::memcpy(&v, s + off, 4);
+        return v;
+    };
+    auto u64at = [&](int off) {
+        std::uint64_t v;
+        std::memcpy(&v, s + off, 8);
+        return v;
+    };
+    CHECK_EQ(u32at(0x00), static_cast<std::uint32_t>(W));
+    CHECK_EQ(u32at(0x04), static_cast<std::uint32_t>(H));
+    CHECK_EQ(u64at(0x08), 0x0000000200A62120ull); // RGBA8
+    CHECK_EQ(u32at(0x10), 3u);                      // block linear
+    CHECK_EQ(u32at(0x14), 384u);                    // 96 * 4 bytes, whole GOB widths
+    CHECK_EQ(u32at(0x18), 0x40u);                   // the host's handle
+    CHECK_EQ(u32at(0x1c), static_cast<std::uint32_t>(t.offset));
+    CHECK_EQ(u32at(0x20), 0xfeu);
+    CHECK_EQ(u32at(0x24), 1u);                      // video decode: tiles of 2 GOBs
+    CHECK_EQ(u64at(0x38), 384ull * 64);             // 54 rows -> 64 (whole 16-row tiles)
+    CHECK_EQ(u64at(0x28), 0ull);
+    CHECK_EQ(u64at(0x50), 0ull);
+    CHECK_EQ(s[0x58], 0xEE); // nothing past the structure
+    CHECK_EQ(calls.created.size(), 1u);
+    if (!calls.created.empty()) {
+        CHECK_EQ(calls.created[0].first, media.storage);
+        CHECK_EQ(calls.created[0].second, media.size);
+    }
+
+    // An engine writes a frame (block linear, the surface's geometry) into the pool memory and the host reports it: the next
+    // read of the texture sees the frame, not the earlier GPU clear.
+    NvnVk::TextureLayout::TextureParams lp;
+    lp.format = static_cast<u32>(Format::RGBA8);
+    lp.flags = kVideoDecode;
+    lp.width = W;
+    lp.height = H;
+    const auto layout = NvnVk::TextureLayout::ComputeLayout(lp);
+    const auto& lv = layout.level[0];
+    const NvnVk::Tex::BlockLinearSurface bl{lv.width_blocks, lv.height_blocks, 1, 4, lv.tile_h_log2, lv.tile_d_log2};
+    std::vector<u8> frame(bl.LinearBytes());
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            for (int c = 0; c < 4; ++c) frame[(y * W + x) * 4 + c] = static_cast<u8>(x * 5 + y * 3 + c * 61);
+    NvnVk::Tex::CpuSwizzle(bl, e.arena.HostPtr(media.storage + t.offset, lv.size), frame.data(),
+                           NvnVk::Tex::LinearLayout::Tight(bl));
+    NvnVk::Tex::GuestWriteRegistry::Instance().OnHostWrite(media.storage + t.offset, lv.size);
+    auto dst = e.HostAlloc(W * H * 4);
+    {
+        Rec r(e);
+        r.ToBuffer(t, dst.addr);
+        e.Submit({r.End()});
+        e.Finish();
+    }
+    CHECK(std::memcmp(dst.ptr, frame.data(), frame.size()) == 0);
+
+    // A second request reuses the pool's handle; finalizing the pool releases it.
+    A::nvnTextureGetNvRmSurfaceNVX(t.obj, 0, surf);
+    CHECK_EQ(calls.created.size(), 1u);
+    e.DestroyTexture(t);
+    A::nvnMemoryPoolFinalize(media.obj);
+    CHECK_EQ(calls.freed.size(), 1u);
+    if (!calls.freed.empty()) CHECK_EQ(calls.freed[0], 0x40u);
+
+    // The NvRmSync interop is catalogued but not supported: both calls fail (FALSE) and count as not implemented.
+    const u64 sync = e.NewSync();
+    const NvnVk::u64 b = NvnVk::NotImplementedCount();
+    CHECK(!A::nvnSyncGetNvRmSyncNVX(sync, e.arena.Alloc(64, 16)));
+    CHECK(!A::nvnSyncInitializeFromNvRmSyncNVX(sync, e.device, e.arena.Alloc(64, 16)));
+    CHECK_EQ(NvnVk::NotImplementedCount(), b + 2);
+    e.Shutdown();
+    NvnVk::UseDefaultBackends(false);
 }
 
 

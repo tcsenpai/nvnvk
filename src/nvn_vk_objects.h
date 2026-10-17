@@ -20,6 +20,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "texture_layout.h"
+
 #include "catalog/nvn_types.h"
 #include "nvn_vk_context.h"
 #include "nvn_vk_formats.h"
@@ -72,6 +74,12 @@ public:
     /// Mirrored pools only: copy the device buffer back to guest memory (waits for the GPU).
     void ReadbackToGuest(u64 offset, u64 len);
 
+    /// nvnTextureGetNvRmSurfaceNVX: the platform memory handle (NvRmMemHandle) of this pool's guest storage, created by the host
+    /// at the first request and kept until ReleaseNvRmHandle (nvnMemoryPoolFinalize; the destructor as a fallback). 0 when the
+    /// host cannot create one (logged once per pool).
+    u32 NvRmHandle();
+    void ReleaseNvRmHandle();
+
 private:
     explicit MemoryPool(Context& c) : ctx(c) {}
     bool Init(u64 storage, u64 pool_size, u32 pool_flags);
@@ -83,6 +91,9 @@ private:
     void* mapped_{};         ///< Imported non-coherent memory: persistent mapping used by Flush/Invalidate
     bool coherent_{true};
     HostBuffer staging_{};
+    std::mutex nvrm_mutex_;
+    u32 nvrm_handle_{};
+    bool nvrm_requested_{};
     friend class Runtime;
 };
 
@@ -184,6 +195,8 @@ public:
     };
     /// Size/alignment the game must reserve for a texture with these parameters (nvnTextureBuilderGetStorage*).
     static StorageRequirements QueryStorage(const TextureParams& params); ///< pure: TextureLayout
+    /// The same parameters in the form of the pure layout module (texture_layout.h).
+    static TextureLayout::TextureParams LayoutParams(const TextureParams& params);
 
 private:
     explicit Texture(Context& c) : ctx(c) {}

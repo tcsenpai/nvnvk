@@ -3,9 +3,12 @@
 
 // Texture builder / texture / texture view / sampler / descriptor pool entry points.
 
+#include <atomic>
+
 #include "api/nvn_vk_api_common.h"
 #include "nvn_vk_barrier_stats.h"
 #include "nvn_vk_executor.h"
+#include "nvn_vk_nvrm.h"
 
 namespace NvnVk::Api {
 
@@ -241,6 +244,39 @@ bool nvnTextureCompare(std::uint64_t t1, std::uint64_t t2) {
     return a == b || (a->Address() == b->Address() && a->params.format == b->params.format &&
                       a->params.target == b->params.target && a->width == b->width && a->height == b->height &&
                       a->levels == b->levels);
+}
+
+// ---- Vendor interop (NVX): the texture as a platform surface ---------------------------------------
+
+/// Media libraries ask for the NvRmSurface of a texture and program the guest's video engines (decoder output, image
+/// compositor) to write frames straight into its storage: the pool memory, through the pool's platform memory handle. The
+/// layer's part: describe the surface exactly like the driver (block-linear geometry of texture_layout.h, colour-format code,
+/// handle + offset), and treat the pool memory as authoritative from now on: the engine writes arrive as host writes
+/// (Host::CreateNvRmMemHandle), so the texture backing re-uploads the frame at the next draw that samples it.
+void nvnTextureGetNvRmSurfaceNVX(std::uint64_t texture, std::uint64_t, std::uint64_t surface) {
+    auto* out = G<NvRm::Surface>(surface, __func__);
+    if (!out) {
+        return;
+    }
+    *out = NvRm::Surface{};
+    auto t = Tex(texture, __func__);
+    if (!t || !t->pool) {
+        return;
+    }
+    *out = NvRm::DescribeTexture(Texture::LayoutParams(t->params), t->pool->NvRmHandle(), static_cast<u64>(t->pool_offset));
+    static std::atomic<int> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+        NVNVK_LOG_INFO("%s: texture 0x%llx %ux%u format 0x%x -> handle %u offset 0x%x layout %u pitch %u block height 2^%u "
+                       "size 0x%llx colour format 0x%llx%s",
+                       __func__, static_cast<unsigned long long>(texture), out->width, out->height, t->params.format,
+                       out->mem_handle, out->offset, out->layout, out->pitch, out->block_height_log2,
+                       static_cast<unsigned long long>(out->size), static_cast<unsigned long long>(out->color_format),
+                       t->pool->kind == MemoryPool::Kind::Imported ? "" : " (pool not host-imported: engine writes do NOT reach the image)");
+    }
+    if (Context* ctx = RT().Ctx()) {
+        // Like nvnTextureFlushTexels: the pool memory is the content from now on, also for a texture the GPU wrote before.
+        RT().texture_backing->UploadFromPool(*ctx, *t, nullptr, nullptr);
+    }
 }
 
 // ---- Texel access (CPU <-> texture, synchronous) ---------------------------------------------------

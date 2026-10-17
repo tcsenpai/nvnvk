@@ -40,7 +40,7 @@
 //                UNKNOWN_SIG argument; see the comment for the best guess.
 //   kind meanings: OBJ_PTR = pointer to an opaque NVN object/state, STRUCT_PTR = pointer to a
 //                struct with fields, PTR = any other pointer (void*, char*, scalar*, array of ptrs).
-// Rows are in nvn_main.txt order.
+// Rows are in nvn_main.txt order, followed by the observed vendor interop (NVX) names.
 #ifndef NVN_API
 #error "define NVN_API(name, ret_kind, object_kind, ...) before including nvn_api_table.inc"
 #endif
@@ -580,3 +580,6 @@ NVN_API(nvnWindowSetCrop, VOID, WINDOW, OBJ_PTR, INT32, INT32, INT32, INT32)
 NVN_API(nvnWindowSetDebugLabel, VOID, WINDOW, OBJ_PTR, PTR)
 NVN_API(nvnWindowSetNumActiveTextures, UNKNOWN_SIG, WINDOW, UNKNOWN_SIG) // guess: void(NVNwindow*, int) ~ nvnWindowSetPresentInterval
 NVN_API(nvnWindowSetPresentInterval, VOID, WINDOW, OBJ_PTR, INT32)
+NVN_API(nvnTextureGetNvRmSurfaceNVX, VOID, TEXTURE, OBJ_PTR, PTR, PTR) // observed: fills a 0x58-byte NvRmSurface (x1 is not read by the driver; traced callers pass NULL)
+NVN_API(nvnSyncGetNvRmSyncNVX, BOOL, SYNC, OBJ_PTR, PTR) // observed: exports the sync as an NvRmSync object of the platform library
+NVN_API(nvnSyncInitializeFromNvRmSyncNVX, BOOL, SYNC, OBJ_PTR, OBJ_PTR, PTR) // observed: imports the syncpoint fences of an NvRmSync object

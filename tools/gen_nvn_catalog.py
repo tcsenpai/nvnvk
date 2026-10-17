@@ -29,6 +29,8 @@ Signature sources, in order of trust:
   cpp_decl    nvn_Cpp.h class method declaration whose definition is commented out
   bootstrap   nvnBootstrapLoader from nvn_FuncPtrBase.h
   unknown     not in any header (the game's NVN is newer): UNKNOWN_SIG + guess
+  observed    vendor interop names (`*NVX`) that are in no header and not in nvn_main.txt, appended after its names: the
+              signature was read from what a real driver does with its registers (INTEROP_OBSERVED below)
 """
 import argparse
 import json
@@ -414,6 +416,25 @@ UNKNOWN_GUESS = {
 }
 
 # --------------------------------------------------------------------------------------
+# Vendor interop names (NVX) in no header: signatures observed from a real driver
+# --------------------------------------------------------------------------------------
+# Media libraries resolve these through nvnDeviceGetProcAddress next to the 535 regular names. The signatures were read
+# from the register use of a real NVN 16.2 driver (which argument registers it reads, where it stores, what it returns)
+# and from traced calls; the NvRm types are the platform's own resource-manager structures, opaque here (void*).
+# name: (return C type, [(argument C type, name) ...], note)
+INTEROP_OBSERVED = OrderedDict([
+    ('nvnTextureGetNvRmSurfaceNVX', (
+        'void', [('const NVNtexture*', 'texture'), ('const void*', 'reserved'), ('void*', 'surface')],
+        'observed: fills a 0x58-byte NvRmSurface (x1 is not read by the driver; traced callers pass NULL)')),
+    ('nvnSyncGetNvRmSyncNVX', (
+        'NVNboolean', [('const NVNsync*', 'sync'), ('void*', 'nvrm_sync')],
+        'observed: exports the sync as an NvRmSync object of the platform library')),
+    ('nvnSyncInitializeFromNvRmSyncNVX', (
+        'NVNboolean', [('NVNsync*', 'sync'), ('NVNdevice*', 'device'), ('const void*', 'nvrm_sync')],
+        'observed: imports the syncpoint fences of an NvRmSync object')),
+])
+
+# --------------------------------------------------------------------------------------
 # Essentialness for a first rendered frame
 # --------------------------------------------------------------------------------------
 # level: CORE   - needed for the first rendered frame
@@ -495,6 +516,8 @@ def build_catalog():
     cpp_decl = parse_cpp_class_decls()
     names = [l.strip() for l in NAMES.read_text().splitlines() if l.strip()]
     assert len(names) == len(set(names)), 'duplicate names in nvn_main.txt'
+    assert not set(names) & set(INTEROP_OBSERVED), 'an observed interop name is also in nvn_main.txt'
+    names += list(INTEROP_OBSERVED)
     known = set(names) | set(c_fns) | set(cpp_td)
     for n, g in UNKNOWN_GUESS.items():
         assert n in names, n
@@ -518,6 +541,10 @@ def build_catalog():
             plist = [(t, n) for t, n in params]
         elif name == 'nvnBootstrapLoader':
             ret, plist, src = 'PFNNVNGENERICFUNCPTRPROC', [('const char*', 'name')], 'bootstrap'
+        elif name in INTEROP_OBSERVED:
+            ret, plist, note = INTEROP_OBSERVED[name]
+            src = 'observed'
+            notes.append(note)
         elif name in cpp_td:
             r, ps = cpp_td[name]
             ret = types.cpp_to_c(r)
@@ -611,7 +638,7 @@ def emit_inc(cat):
     L.append('//                UNKNOWN_SIG argument; see the comment for the best guess.')
     L.append('//   kind meanings: OBJ_PTR = pointer to an opaque NVN object/state, STRUCT_PTR = pointer to a')
     L.append('//                struct with fields, PTR = any other pointer (void*, char*, scalar*, array of ptrs).')
-    L.append('// Rows are in nvn_main.txt order.')
+    L.append('// Rows are in nvn_main.txt order, followed by the observed vendor interop (NVX) names.')
     L.append('#ifndef NVN_API')
     L.append('#error "define NVN_API(name, ret_kind, object_kind, ...) before including nvn_api_table.inc"')
     L.append('#endif')

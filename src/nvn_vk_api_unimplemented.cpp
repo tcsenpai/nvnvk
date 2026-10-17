@@ -106,4 +106,14 @@ std::int64_t nvnTextureGetViewOffset(std::uint64_t texture_0, std::uint64_t view
     return static_cast<std::int64_t>(0);
 }
 
+bool nvnSyncGetNvRmSyncNVX(std::uint64_t sync_0, std::uint64_t nvrm_sync_1) {
+    ReportNotImplemented("nvnSyncGetNvRmSyncNVX");
+    return static_cast<bool>(0);
+}
+
+bool nvnSyncInitializeFromNvRmSyncNVX(std::uint64_t sync_0, std::uint64_t device_1, std::uint64_t nvrm_sync_2) {
+    ReportNotImplemented("nvnSyncInitializeFromNvRmSyncNVX");
+    return static_cast<bool>(0);
+}
+
 } // namespace NvnVk::Api

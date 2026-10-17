@@ -62,6 +62,12 @@ struct ContextCreateInfo {
     /// Called on the presenting thread after every game present (the emulator's frame-displayed notification: first-frame
     /// handling of the frontend, TAS frame clock). Optional.
     std::function<void()> frame_displayed;
+    /// Platform memory handle (NvRmMemHandle: the guest OS's nvmap handle) for guest memory [address, address + size), so that the
+    /// guest's own media engines (video decoder, image compositor) can address an NVN memory pool: nvnTextureGetNvRmSurfaceNVX
+    /// reports it. Returns 0 when the host cannot create one. Optional (absent: surfaces report handle 0).
+    std::function<u32(u64 address, u64 size)> create_nvrm_mem_handle;
+    /// Releases a handle of create_nvrm_mem_handle (nvnMemoryPoolFinalize, before the guest frees the storage).
+    std::function<void(u32 handle)> free_nvrm_mem_handle;
     HostPoolStrategy host_pool_strategy = HostPoolStrategy::Auto;
     /// Test hook: every nvnQueuePresentTexture copies the presented swapchain image to host memory
     /// (Window::DebugLastPresented). Stalls the GPU; never enable outside tests.

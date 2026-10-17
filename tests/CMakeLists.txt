@@ -39,6 +39,7 @@ set(NVN_TEST_LEAN_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_formats.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp
     ${NVNVK_SRC_DIR}/texture_layout.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_nvrm.cpp
     ${NVNVK_SRC_DIR}/program/program_abi.cpp
     ${NVNVK_SRC_DIR}/program/used_list.cpp
     ${NVNVK_TEXTURE_SOURCES})
@@ -99,7 +100,8 @@ set(NVN_CPU_ONLY_TESTS
     units/test_write_tracker_many.cpp
     units/test_layout_reference.cpp
     units/test_program_abi.cpp
-    units/test_builder_codec.cpp)
+    units/test_builder_codec.cpp
+    units/test_nvrm_surface.cpp)
 # translator tests: synthetic SASS (support/sass_assembler.h) + the optional developer-only dump test
 list(APPEND NVN_CPU_ONLY_TESTS
     units/test_translator_sass.cpp

@@ -542,3 +542,6 @@ NvnDispatcher::Register("nvnWindowSetCrop", [](CallContext& c) { NvnVk::Api::nvn
 NvnDispatcher::Register("nvnWindowSetDebugLabel", [](CallContext& c) { NvnVk::Api::nvnWindowSetDebugLabel(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::uint64_t>(c.Arg(1))); });
 NvnDispatcher::Register("nvnWindowSetNumActiveTextures", [](CallContext& c) { NvnVk::Api::nvnWindowSetNumActiveTextures(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::int32_t>(c.Arg(1))); });
 NvnDispatcher::Register("nvnWindowSetPresentInterval", [](CallContext& c) { NvnVk::Api::nvnWindowSetPresentInterval(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::int32_t>(c.Arg(1))); });
+NvnDispatcher::Register("nvnTextureGetNvRmSurfaceNVX", [](CallContext& c) { NvnVk::Api::nvnTextureGetNvRmSurfaceNVX(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::uint64_t>(c.Arg(1)), static_cast<std::uint64_t>(c.Arg(2))); });
+NvnDispatcher::Register("nvnSyncGetNvRmSyncNVX", [](CallContext& c) { c.SetReturn(NvnVk::Api::nvnSyncGetNvRmSyncNVX(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::uint64_t>(c.Arg(1))) ? 1 : 0); });
+NvnDispatcher::Register("nvnSyncInitializeFromNvRmSyncNVX", [](CallContext& c) { c.SetReturn(NvnVk::Api::nvnSyncInitializeFromNvRmSyncNVX(static_cast<std::uint64_t>(c.Arg(0)), static_cast<std::uint64_t>(c.Arg(1)), static_cast<std::uint64_t>(c.Arg(2))) ? 1 : 0); });

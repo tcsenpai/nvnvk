@@ -27,6 +27,7 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_pace_test.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_problems.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_memory_pool.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_nvrm.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_runtime.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_sampler_prof.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_sync.cpp

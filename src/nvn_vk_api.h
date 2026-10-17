@@ -608,5 +608,10 @@ void nvnWindowSetCrop(std::uint64_t window_0, std::int32_t x_1, std::int32_t y_2
 void nvnWindowSetDebugLabel(std::uint64_t window_0, std::uint64_t label_1);
 void nvnWindowSetNumActiveTextures(std::uint64_t window_0, std::int32_t count_1);
 void nvnWindowSetPresentInterval(std::uint64_t window_0, std::int32_t presentInterval_1);
+// ---- Texture ----
+void nvnTextureGetNvRmSurfaceNVX(std::uint64_t texture_0, std::uint64_t reserved_1, std::uint64_t surface_2);
+// ---- Sync ----
+bool nvnSyncGetNvRmSyncNVX(std::uint64_t sync_0, std::uint64_t nvrm_sync_1);
+bool nvnSyncInitializeFromNvRmSyncNVX(std::uint64_t sync_0, std::uint64_t device_1, std::uint64_t nvrm_sync_2);
 
 } // namespace NvnVk::Api
