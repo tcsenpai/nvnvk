@@ -110,6 +110,18 @@ A graphics program needs a vertex stage; a compute program is exactly one comput
 
 Maxwell shaders read constants from numbered constant buffers, written `c[bank][offset]`. NVN fixes what each bank means. The translator never sees the *contents* of most banks, so the layer has to reproduce the convention exactly.
 
+**Compute differs (from static analysis of the NVN driver's compute path, identical in SDK 16.2 and 19.3 [measured, two drivers]).** A
+compute launch has only 8 hardware constant buffers. The driver records compute binds as control tokens and, at submit, builds the
+compute c[0]: storage buffer `i` at `0x310 + 0x10 * i` (as above), **every uniform buffer binding `i` as `{addr lo, addr hi, size}` at
+`0x210 + 0x10 * i`**, bindings 0..4 additionally as hardware `c[3 + i]`, and the dispatch's **work group counts at `0x200..0x208`**
+(`gl_NumWorkGroups`). Compiled compute shaders read uniform buffer bindings >= 5 with global loads through their `0x210` entry; the
+translator maps those to a read-only storage buffer over the uniform buffer (`Ssbo::Source::Uniform`, binding `kGlobalUboBase + i`),
+`FillC0Table` writes the table for compute and the dispatch writes the group counts. A **texture instruction whose handle is an image
+slot** (`c[2][0x120 + 8 * i]`; the compiler emits TXQ on the image descriptor for `imageSize()`, Maxwell has no surface size query) binds
+the image of that slot as a sampled image (`Tex::from_image_table`, binding `kImgTexBase + i`, layout GENERAL, fallback sampler). The
+universal layout therefore has 95 bindings: 0..72 as in section 4.1, 73..86 storage buffers (compute uniform buffers), 87..94 combined
+image samplers (image-slot textures).
+
 | Bank | Content | How the layer provides it |
 |---|---|---|
 | `c[0]` | Driver constants. In practice: the **storage-buffer table** and three draw-parameter words. | Rebuilt per stage and draw (`FillC0Table`) and bound as a uniform buffer. |
@@ -262,6 +274,12 @@ A translated shader depends on a few things that are only known from draw state.
 * **Variant 0** is translated with default answers (2D, float) as soon as a blob is first seen.
 * At draw time `StageEntry::VariantFor` turns the draw state (what is bound at each queried slot, the vertex attribute types) into an answer vector. If it equals variant 0's answers, variant 0 is used. Otherwise a variant for that exact vector is created (once, at urgent priority).
 * An unbound slot answers "unknown", which reuses variant 0's answer, so unbound slots never create variants.
+* **Alpha test.** Every fragment shader that writes render target 0 carries five `QueryKind::AlphaTest` queries: the function
+  (`nvnColorStateSetAlphaTest`, 0 = ALWAYS = no test, else the NVN value NEVER 1 .. GEQUAL 7) and the four bytes of the
+  `nvnCommandBufferSetAlphaRef` reference (0 while the function is ALWAYS, so the reference creates no variants then). A non-ALWAYS answer
+  sets the recompiler's `RuntimeInfo::alpha_test_func / alpha_test_reference`: compare RT0 alpha with the baked reference, discard on
+  failure. ALWAYS gives byte-identical SPIR-V to the old default. The draw cache signature includes the effective function and reference.
+  `NVNVK_ALPHA_TEST=0` disables it (alpha tests are then reported as not implemented and ignored).
 * Everything else (blend, depth, stencil, cull, render-target formats, viewport, sampler state, vertex strides) is **dynamic state** with shader objects and never reaches the compiler.
 * Contents of constant buffers c[0], c[2] and c[3+] never enter the SPIR-V, so changing uniform data or texture handles never invalidates a shader.
 

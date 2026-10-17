@@ -269,6 +269,8 @@ struct Executor::DrawCache {
         u64 texture_epoch{};
         u64 sampler_epoch{};
         u64 layout_epoch{};
+        u32 alpha_func{};     ///< alpha test answer (Shaders::EncodeAlphaFunc; 0 = no test): part of the fragment shader variant
+        u32 alpha_ref_bits{}; ///< alpha reference bits while a test is on (0 otherwise)
         bool operator==(const Sig&) const = default;
     };
     struct Stage {

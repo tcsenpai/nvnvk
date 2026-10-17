@@ -312,4 +312,20 @@ void WriteC0StorageEntry(std::span<u8> c0, StageSlot stage, u32 slot, u64 addres
     std::memcpy(c0.data() + offset, words, sizeof(words));
 }
 
+void WriteC0ComputeUniformEntry(std::span<u8> c0, u32 slot, u64 address, u32 size) {
+    const u32 offset = kC0ComputeUboTableBase + slot * kC0SsboEntrySize;
+    if (slot >= kNumUserUbo || offset + kC0SsboEntrySize > c0.size()) {
+        return;
+    }
+    const u32 words[4] = {static_cast<u32>(address), static_cast<u32>(address >> 32), size, 0};
+    std::memcpy(c0.data() + offset, words, sizeof(words));
+}
+
+void WriteC0ComputeGroupCount(std::span<u8> c0, u32 x, u32 y, u32 z) {
+    const u32 words[3] = {x, y, z};
+    if (kC0ComputeGroupCount + sizeof(words) <= c0.size()) {
+        std::memcpy(c0.data() + kC0ComputeGroupCount, words, sizeof(words));
+    }
+}
+
 } // namespace NvnVk::Shaders

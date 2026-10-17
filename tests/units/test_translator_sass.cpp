@@ -59,6 +59,31 @@ bool HasQuery(const S::StageInterface& iface, S::QueryKind kind, u32 slot) {
     return false;
 }
 
+/// The answers of the texture / image / attribute queries (every fragment shader writing render target 0 also carries the five alpha
+/// test queries, checked by the alpha test tests).
+std::vector<std::uint8_t> NonAlphaAnswers(const S::StageInterface& iface) {
+    std::vector<std::uint8_t> out;
+    for (std::size_t k = 0; k < iface.queries.size(); ++k) {
+        if (iface.queries[k].kind != S::QueryKind::AlphaTest) {
+            out.push_back(iface.answers[k]);
+        }
+    }
+    return out;
+}
+
+/// Exactly the five alpha test queries (function + four reference bytes), nothing else.
+bool OnlyAlphaQueries(const S::StageInterface& iface) {
+    if (iface.queries.size() != S::kAlphaQueryCount) {
+        return false;
+    }
+    for (std::uint8_t slot = 0; slot < S::kAlphaQueryCount; ++slot) {
+        if (!HasQuery(iface, S::QueryKind::AlphaTest, slot)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool Contains(const std::string& text, const char* needle) { return text.find(needle) != std::string::npos; }
 
 /// Fragment shader writing render target 0 (x, y, z, w = R0..R3) from `insns` (EXIT appended).
@@ -372,7 +397,7 @@ TEST(TranslatorFragmentArithmetic) {
     CHECK_EQ(i.ubos[0].cbuf, 3u);
     CHECK(i.ubos[0].declared_size >= 0x18);
     CHECK(i.ssbos.empty() && i.textures.empty() && i.images.empty());
-    CHECK(i.queries.empty());
+    CHECK(OnlyAlphaQueries(i)); // writes render target 0: alpha test is its only specialisation
     // SPIR-V: the operations are there, c[3] is a uniform buffer at binding 3 of the fragment stage's set (4)
     CHECK(t.report.Count(sp::Op::FAdd) >= 1);
     CHECK(t.report.Count(sp::Op::FMul) >= 2);
@@ -473,7 +498,7 @@ TEST(TranslatorTextureSampleFromC2Slot) {
         CHECK(!i.textures[0].is_depth && !i.textures[0].is_multisample && !i.textures[0].is_integer);
         CHECK(i.ubos.empty()); // the handle table c[2] is never a uniform buffer
         CHECK(HasQuery(i, S::QueryKind::Texture, slot));
-        CHECK((i.answers == std::vector<std::uint8_t>{S::kDefaultTextureAnswer}));
+        CHECK((NonAlphaAnswers(i) == std::vector<std::uint8_t>{S::kDefaultTextureAnswer}));
         REQUIRE(t.report.DistinctBindings().size() == 1);
         const sp::Descriptor& d = t.report.descriptors[0];
         CHECK_EQ(d.binding, S::kTexBase + slot);
@@ -499,7 +524,7 @@ TEST(TranslatorTextureIntegerAnswerChangesTheModule) {
     REQUIRE(ints.Ok());
     CHECK(!floats.stage->iface.textures[0].is_integer);
     CHECK(ints.stage->iface.textures[0].is_integer);
-    CHECK((ints.stage->iface.answers == table.answers));
+    CHECK((NonAlphaAnswers(ints.stage->iface) == table.answers));
     REQUIRE(floats.report.DistinctBindings().size() == 1);
     REQUIRE(ints.report.DistinctBindings().size() == 1);
     CHECK(floats.report.descriptors[0].image->is_float);
@@ -684,6 +709,240 @@ TEST(TranslatorStorageBufferWindowOfEachGraphicsStage) {
         const sp::Descriptor* d = t.report.FindBinding(S::kSsboBase);
         REQUIRE(d != nullptr);
         CHECK_EQ(d->set, 0u);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Compute: uniform buffers through the c[0] uniform buffer table, size queries on image handles
+// ---------------------------------------------------------------------------------------------------------------------------
+TEST(TranslatorComputeUniformBufferThroughC0Table) {
+    using namespace sass;
+    // A compute launch has 8 hardware constant buffers, so NVN uniform buffer bindings >= 5 exist only as {addr, size} entries of the
+    // compute uniform buffer table c[0][0x210 + 0x10 * i]; compiled shaders read them with LDG. Here: binding 6 (+0x20) is loaded and
+    // stored to storage buffer 0 (the store keeps the load alive).
+    const u32 entry = S::kC0ComputeUboTableBase + 0x10 * 6;
+    sass::Program p{MovCbuf(4, C(0, entry)), MovCbuf(5, C(0, entry + 4)), Ldg(0, 4, 0x20)};
+    StoreToSsbo(p, S::C0SsboWindowBase(S::StageSlot::Compute), 0);
+    p << Exit();
+    const Translation t = Translate(BuildCompute(p));
+    REQUIRE(t.Ok());
+    const S::StageInterface& i = t.stage->iface;
+    REQUIRE(i.ssbos.size() == 2);
+    // sorted by binding: storage buffer 0 (kSsboBase), then uniform buffer 6 (kGlobalUboBase + 6)
+    CHECK(i.ssbos[0].source == S::StageInterface::Ssbo::Source::Storage);
+    CHECK_EQ(i.ssbos[0].slot, 0u);
+    CHECK(i.ssbos[0].written);
+    CHECK(i.ssbos[1].source == S::StageInterface::Ssbo::Source::Uniform);
+    CHECK_EQ(i.ssbos[1].slot, 6u);
+    CHECK_EQ(i.ssbos[1].c0_offset, entry);
+    CHECK(!i.ssbos[1].written);
+    CHECK_EQ(i.ssbos[1].Binding(), S::kGlobalUboBase + 6);
+    const sp::Descriptor* d = t.report.FindBinding(S::kGlobalUboBase + 6);
+    REQUIRE(d != nullptr);
+    CHECK_EQ(d->set, 0u);
+    CHECK_EQ(d->storage_class, sp::StorageClass::StorageBuffer);
+    CHECK(t.report.FindBinding(S::kSsboBase + 6) == nullptr);
+    CHECK(t.report.FindBinding(S::kSsboBase + 0) != nullptr);
+    // the address is read from c[0] at run time: the driver table is a uniform buffer of the shader
+    const S::StageInterface::Ubo* c0 = FindUbo(i, 0);
+    REQUIRE(c0 != nullptr);
+    CHECK(c0->declared_size >= entry + 4);
+    // the source survives the disk-cache round trip
+    std::vector<std::uint8_t> bytes;
+    S::SerializeInterface(i, bytes);
+    S::StageInterface back;
+    std::size_t off = 0;
+    REQUIRE(S::DeserializeInterface(bytes, off, back));
+    CHECK_EQ(off, bytes.size());
+    REQUIRE(back.ssbos.size() == 2);
+    CHECK(back.ssbos[1].source == S::StageInterface::Ssbo::Source::Uniform);
+    CHECK_EQ(back.ssbos[1].slot, 6u);
+}
+
+TEST(TranslatorComputeUniformBufferTableLimits) {
+    using namespace sass;
+    {
+        // a store through a uniform buffer entry: uniform buffers are read-only
+        const u32 entry = S::kC0ComputeUboTableBase + 0x10 * 7;
+        sass::Program p{Mov32f(0, 1.0f), MovCbuf(2, C(0, entry)), MovCbuf(3, C(0, entry + 4)), Stg(2, 0), Exit()};
+        const Translation t = Translate(BuildCompute(p));
+        CHECK(!t.Ok());
+        INFO(t.error);
+        CHECK(Contains(t.error, "writes NVN uniform buffer 7"));
+    }
+    {
+        // graphics stages have no such table: 0x270 is outside the vertex storage buffer window (0x110..0x20f)
+        const u32 entry = S::kC0ComputeUboTableBase + 0x10 * 6;
+        sass::Program p{MovCbuf(4, C(0, entry)), MovCbuf(5, C(0, entry + 4)), Ldg(0, 4)};
+        for (u32 c = 0; c < 4; ++c) {
+            p << Ast(AttrPosition(c), 0);
+        }
+        p << Exit();
+        const Translation t = Translate(BuildGraphics(Sph::Vertex().OutputPosition(), p));
+        CHECK(!t.Ok());
+        INFO(t.error);
+        CHECK(Contains(t.error, "outside the stage's NVN storage buffer table"));
+    }
+    {
+        // entry 14 (0x2f0) is past the 14 NVN uniform buffer bindings, and not in the storage buffer window (0x310..)
+        const u32 entry = S::kC0ComputeUboTableBase + 0x10 * 14;
+        sass::Program p{MovCbuf(4, C(0, entry)), MovCbuf(5, C(0, entry + 4)), Ldg(0, 4)};
+        StoreToSsbo(p, S::C0SsboWindowBase(S::StageSlot::Compute), 0);
+        p << Exit();
+        const Translation t = Translate(BuildCompute(p));
+        CHECK(!t.Ok());
+        INFO(t.error);
+        CHECK(Contains(t.error, "outside the stage's NVN storage buffer table"));
+    }
+}
+
+TEST(TranslatorTextureQueryOnImageHandle) {
+    using namespace sass;
+    // imageSize(): Maxwell has no surface size query, the compiler emits TXQ with the IMAGE handle (c[2][0x120 + 8 * slot]); the layer
+    // binds the image of that slot as a sampled image at kImgTexBase + slot. The answer for the image slot selects the dimensionality.
+    const u32 image_slot = 2;
+    sass::Program p{TxqDimension(0, RZ, S::kC2ImageBase + S::kC2TextureStride * image_slot, 0x1)};
+    StoreToSsbo(p, S::C0SsboWindowBase(S::StageSlot::Compute), 0);
+    p << Exit();
+    const ShaderBytes bytes = BuildCompute(p, {8, 8, 1});
+    for (const S::TexType type : {S::TexType::Color2D, S::TexType::Color3D}) {
+        INFO("image answer " << static_cast<int>(type));
+        S::AnswerTable table;
+        table.queries = {{S::QueryKind::Image, static_cast<std::uint8_t>(image_slot)}};
+        table.answers = {S::EncodeTexture(type, false)};
+        const Translation t = Translate(bytes, table);
+        REQUIRE(t.Ok());
+        const S::StageInterface& i = t.stage->iface;
+        REQUIRE(i.textures.size() == 1);
+        CHECK(i.textures[0].from_image_table);
+        CHECK_EQ(i.textures[0].slot, image_slot);
+        CHECK(i.textures[0].type == type);
+        CHECK_EQ(i.textures[0].Binding(), S::kImgTexBase + image_slot);
+        CHECK(i.images.empty()); // no surface instruction: only the size query
+        CHECK(HasQuery(i, S::QueryKind::Image, image_slot));
+        CHECK(!HasQuery(i, S::QueryKind::Texture, image_slot));
+        const sp::Descriptor* d = t.report.FindBinding(S::kImgTexBase + image_slot);
+        REQUIRE(d != nullptr);
+        CHECK_EQ(d->set, 0u);
+        REQUIRE(d->image.has_value());
+        CHECK_EQ(d->image->sampled, 1u);
+        CHECK_EQ(d->image->dim, type == S::TexType::Color3D ? 2u : 1u);
+        CHECK(t.report.FindBinding(S::kTexBase + image_slot) == nullptr);
+        CHECK_EQ(t.report.Count(sp::Op::ImageQuerySizeLod), 1u);
+        std::vector<std::uint8_t> ser;
+        S::SerializeInterface(i, ser);
+        S::StageInterface back;
+        std::size_t off = 0;
+        REQUIRE(S::DeserializeInterface(ser, off, back));
+        REQUIRE(back.textures.size() == 1);
+        CHECK(back.textures[0].from_image_table);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Alpha test (nvnColorStateSetAlphaTest / nvnCommandBufferSetAlphaRef) as a fragment shader specialisation
+// ---------------------------------------------------------------------------------------------------------------------------
+namespace {
+
+S::AnswerTable AlphaAnswers(u32 nvn_func, float ref) {
+    S::SpecInputs in;
+    in.alpha_func = nvn_func;
+    in.alpha_ref = ref;
+    S::AnswerTable table;
+    for (std::uint8_t slot = 0; slot < S::kAlphaQueryCount; ++slot) {
+        const S::QueryId id{S::QueryKind::AlphaTest, slot};
+        table.queries.push_back(id);
+        table.answers.push_back(S::AnswerFor(in, S::StageSlot::Fragment, id, 0xAA));
+    }
+    return table;
+}
+
+} // namespace
+
+TEST(AlphaTestAnswersFromDrawState) {
+    const auto answer = [](u32 func, float ref, std::uint8_t slot) {
+        S::SpecInputs in;
+        in.alpha_func = func;
+        in.alpha_ref = ref;
+        return S::AnswerFor(in, S::StageSlot::Fragment, {S::QueryKind::AlphaTest, slot}, 0xAA);
+    };
+    // the default state: ALWAYS (NVN 8) = no test; the reference never matters then (no variants for reference changes)
+    CHECK_EQ(S::SpecInputs{}.alpha_func, S::kNvnAlphaFuncAlways);
+    for (std::uint8_t slot = 0; slot < S::kAlphaQueryCount; ++slot) {
+        CHECK_EQ(answer(8, 0.5f, slot), 0u);
+        CHECK_EQ(answer(0, 0.5f, slot), 0u);  // invalid NVN values are treated as ALWAYS
+        CHECK_EQ(answer(9, 0.5f, slot), 0u);
+    }
+    // GREATER (NVN 5), reference 0.5f = 0x3f000000 little endian
+    CHECK_EQ(answer(5, 0.5f, S::kAlphaQueryFunc), 5u);
+    CHECK_EQ(answer(5, 0.5f, S::kAlphaQueryRef + 0), 0x00u);
+    CHECK_EQ(answer(5, 0.5f, S::kAlphaQueryRef + 1), 0x00u);
+    CHECK_EQ(answer(5, 0.5f, S::kAlphaQueryRef + 2), 0x00u);
+    CHECK_EQ(answer(5, 0.5f, S::kAlphaQueryRef + 3), 0x3fu);
+    CHECK_EQ(answer(1, 0.25f, S::kAlphaQueryFunc), 1u); // NEVER
+    CHECK_EQ(answer(7, 0.25f, S::kAlphaQueryFunc), 7u); // GEQUAL
+    CHECK_EQ(S::DefaultAnswer(S::QueryKind::AlphaTest), 0u);
+}
+
+TEST(TranslatorAlphaTestSpecialisation) {
+    using namespace sass;
+    // colour (0.25, 0.5, 0.75, 0.6) to render target 0
+    const ShaderBytes bytes = FragmentColor({Mov32f(0, 0.25f), Mov32f(1, 0.5f), Mov32f(2, 0.75f), Mov32f(3, 0.6f)});
+    const Translation def = Translate(bytes);
+    REQUIRE(def.Ok());
+    CHECK(OnlyAlphaQueries(def.stage->iface));
+    CHECK((def.stage->iface.answers == std::vector<std::uint8_t>(S::kAlphaQueryCount, 0)));
+    CHECK_EQ(def.report.Count(sp::Op::Kill), 0u);
+
+    // GREATER 0.5: compare RT0 alpha with the baked reference, discard on failure
+    const S::AnswerTable gt = AlphaAnswers(5, 0.5f);
+    const Translation t = Translate(bytes, gt);
+    REQUIRE(t.Ok());
+    CHECK_EQ(t.report.Count(sp::Op::Kill), 1u);
+    CHECK_EQ(t.report.Count(sp::Op::FOrdGreaterThan), 1u);
+    CHECK((t.stage->iface.answers == gt.answers)); // the variant records the answers it was translated with
+    CHECK(t.stage->spirv != def.stage->spirv);
+    // another reference is another module, another function too
+    const Translation t2 = Translate(bytes, AlphaAnswers(5, 0.25f));
+    REQUIRE(t2.Ok());
+    CHECK(t2.stage->spirv != t.stage->spirv);
+    const Translation lt = Translate(bytes, AlphaAnswers(2, 0.5f));
+    REQUIRE(lt.Ok());
+    CHECK_EQ(lt.report.Count(sp::Op::FOrdLessThan), 1u);
+    CHECK_EQ(lt.report.Count(sp::Op::Kill), 1u);
+    // ALWAYS: byte-identical to the default variant
+    const Translation always = Translate(bytes, AlphaAnswers(8, 0.5f));
+    REQUIRE(always.Ok());
+    CHECK(always.stage->spirv == def.stage->spirv);
+    // every function translates to valid SPIR-V (Translate validates)
+    for (u32 func = 1; func <= 7; ++func) {
+        INFO("NVN alpha func " << func);
+        const Translation v = Translate(bytes, AlphaAnswers(func, 0.5f));
+        REQUIRE(v.Ok());
+        CHECK_EQ(v.report.Count(sp::Op::Kill), 1u);
+    }
+}
+
+TEST(TranslatorAlphaTestOnlyForRenderTarget0Writers) {
+    using namespace sass;
+    // no colour output, or only render target 1: the alpha test (of render target 0) does not apply, no queries, no variants
+    {
+        const Translation t = Translate(BuildGraphics(Sph::Fragment(), sass::Program{sass::Exit()}), AlphaAnswers(5, 0.5f));
+        REQUIRE(t.Ok());
+        CHECK(t.stage->iface.queries.empty());
+        CHECK_EQ(t.report.Count(sp::Op::Kill), 0u);
+    }
+    {
+        const Translation t = Translate(BuildGraphics(Sph::Fragment().ColorTarget(1, 0xF), sass::Program{sass::Exit()}), AlphaAnswers(5, 0.5f));
+        REQUIRE(t.Ok());
+        CHECK(t.stage->iface.queries.empty());
+        CHECK_EQ(t.report.Count(sp::Op::Kill), 0u);
+    }
+    {
+        // vertex shaders never get alpha queries
+        const Translation t = Translate(nvn_test::programs::VertexAttributes(), AlphaAnswers(5, 0.5f));
+        REQUIRE(t.Ok());
+        CHECK(!HasQuery(t.stage->iface, S::QueryKind::AlphaTest, S::kAlphaQueryFunc));
     }
 }
 

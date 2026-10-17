@@ -240,8 +240,12 @@ bool ProgramDevice::Init() {
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         } else if (i < kImgBase) {
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        } else {
+        } else if (i < kGlobalUboBase) {
             bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        } else if (i < kImgTexBase) {
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; // compute uniform buffers read with global loads
+        } else {
+            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; // texture instructions on image handles
         }
     }
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};

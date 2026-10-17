@@ -41,6 +41,39 @@ BACKEND_TEST(ProgramC0TableFill) {
         CHECK_EQ(c0[0x640], 0);
         CHECK_EQ(c0[0x120], 0); // unbound entries are zero
     }
+    {
+        // compute: storage buffers at 0x310 + 0x10 * i AND the uniform buffer table at 0x210 + 0x10 * i (all bindings)
+        std::vector<u8> c0(S::kC0Size, 0xff);
+        S::StageResources r;
+        r.storage[1] = {0x2'0000'0100ull, 0x80, 0x80};
+        r.uniform[0] = {0x3'0000'0200ull, 0x100, 0x1000};
+        r.uniform[6] = {0x4'0000'0300ull, 0x40, 0x40};
+        S::FillC0Table(c0, S::StageSlot::Compute, r);
+        u32 w[4];
+        std::memcpy(w, c0.data() + 0x320, 16);
+        CHECK_EQ(w[0], 0x100u);
+        CHECK_EQ(w[1], 2u);
+        CHECK_EQ(w[2], 0x80u);
+        std::memcpy(w, c0.data() + 0x210, 16);
+        CHECK_EQ(w[0], 0x200u);
+        CHECK_EQ(w[1], 3u);
+        CHECK_EQ(w[2], 0x100u); // the NVN size, not the readable bytes
+        std::memcpy(w, c0.data() + 0x270, 16);
+        CHECK_EQ(w[0], 0x300u);
+        CHECK_EQ(w[1], 4u);
+        CHECK_EQ(w[2], 0x40u);
+        CHECK_EQ(c0[0x220], 0); // unbound uniform buffer 1
+        CHECK_EQ(c0[0x200], 0); // group counts are written by the dispatch (WriteC0ComputeGroupCount)
+    }
+    {
+        // graphics stages have no uniform buffer table: 0x210 is the tess control storage buffer window, left zero by the uniforms
+        std::vector<u8> c0(S::kC0Size, 0xff);
+        S::StageResources r;
+        r.uniform[0] = {0x3'0000'0200ull, 0x100, 0x100};
+        S::FillC0Table(c0, S::StageSlot::Vertex, r);
+        CHECK_EQ(c0[0x210], 0);
+        CHECK_EQ(c0[0x214], 0);
+    }
 }
 
 BACKEND_TEST(ProgramSpirvDescriptorPatch) {
@@ -69,11 +102,12 @@ BACKEND_TEST(ProgramInterfaceSerialisationAndDiskCache) {
         S::StageInterface a;
         a.stage = S::StageSlot::Fragment;
         a.ubos = {{0, 800}, {3, 4544}, {16, 64}};
-        a.ssbos = {{0, 0x510, false}, {3, 0x540, true}};
-        a.textures = {{0, S::TexType::Color2D, false, false, false}, {5, S::TexType::ColorCube, true, false, true}};
+        a.ssbos = {{0, 0x510, false}, {3, 0x540, true}, {6, 0x270, false, S::StageInterface::Ssbo::Source::Uniform}};
+        a.textures = {{0, S::TexType::Color2D, false, false, false}, {5, S::TexType::ColorCube, true, false, true},
+                      {2, S::TexType::Color2D, false, false, false, true}};
         a.images = {{1, S::TexType::Color2D, true, false, true}};
-        a.queries = {{S::QueryKind::Texture, 0}, {S::QueryKind::Texture, 5}, {S::QueryKind::Image, 1}};
-        a.answers = {S::kDefaultTextureAnswer, S::EncodeTexture(S::TexType::ColorCube, false), S::kDefaultTextureAnswer};
+        a.queries = {{S::QueryKind::Texture, 0}, {S::QueryKind::Texture, 5}, {S::QueryKind::Image, 1}, {S::QueryKind::AlphaTest, 0}};
+        a.answers = {S::kDefaultTextureAnswer, S::EncodeTexture(S::TexType::ColorCube, false), S::kDefaultTextureAnswer, 5};
         a.vertex_input_mask = 0x3f;
         a.fragment_color_mask = 0x1f;
         a.fragment_writes_depth = true;
@@ -91,9 +125,17 @@ BACKEND_TEST(ProgramInterfaceSerialisationAndDiskCache) {
         std::vector<u8> again;
         S::SerializeInterface(b, again);
         CHECK(again == bytes);
-        CHECK_EQ(b.textures.size(), 2u);
+        CHECK_EQ(b.textures.size(), 3u);
         CHECK(b.textures[1].type == S::TexType::ColorCube && b.textures[1].is_depth && b.textures[1].is_integer);
+        CHECK(!b.textures[1].from_image_table);
+        CHECK(b.textures[2].from_image_table);
+        CHECK_EQ(b.textures[2].Binding(), S::kImgTexBase + 2);
+        REQUIRE(b.ssbos.size() == 3u);
+        CHECK(b.ssbos[1].source == S::StageInterface::Ssbo::Source::Storage);
+        CHECK(b.ssbos[2].source == S::StageInterface::Ssbo::Source::Uniform);
+        CHECK_EQ(b.ssbos[2].Binding(), S::kGlobalUboBase + 6);
         CHECK(b.answers == a.answers);
+        CHECK(b.queries == a.queries);
         std::size_t o2 = 0;
         S::StageInterface c;
         CHECK(!S::DeserializeInterface(std::span<const u8>{bytes.data(), bytes.size() - 3}, o2, c));

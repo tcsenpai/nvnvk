@@ -148,6 +148,10 @@ struct ShaderBlob {
 //   SSBO      binding = kSsboBase + i  (NVN storage buffer i = c[0] table entry 0x110 + 0x100*stage + 0x10*i)
 //   texture   binding = kTexBase + i   (c[2][0x20 + 8*i], combined image sampler)
 //   image     binding = kImgBase + i   (c[2][0x120 + 8*i], storage image)
+//   global UBO binding = kGlobalUboBase + i (compute only: NVN uniform buffer i read with global loads through its c[0] entry
+//              0x210 + 0x10*i, a storage buffer descriptor over the uniform buffer's memory)
+//   image texture binding = kImgTexBase + i (a texture instruction whose handle is image slot i, c[2][0x120 + 8*i]: the image
+//              bound at that slot as a combined image sampler; the compiler emits TXQ on the image descriptor for imageSize())
 // shader_recompiler numbers bindings densely per stage; ProgramTranslator rewrites the SPIR-V decorations afterwards.
 // ---------------------------------------------------------------------------------------------------------
 inline constexpr u32 kNumUbo = 17;
@@ -160,12 +164,24 @@ inline constexpr u32 kNumTex = 32;
 inline constexpr u32 kTexBase = kSsboBase + kNumSsbo;
 inline constexpr u32 kNumImg = 8;
 inline constexpr u32 kImgBase = kTexBase + kNumTex;
-inline constexpr u32 kNumBindings = kImgBase + kNumImg;
+inline constexpr u32 kNumGlobalUbo = kNumUserUbo;
+inline constexpr u32 kGlobalUboBase = kImgBase + kNumImg;
+inline constexpr u32 kNumImgTex = kNumImg;
+inline constexpr u32 kImgTexBase = kGlobalUboBase + kNumGlobalUbo;
+inline constexpr u32 kNumBindings = kImgTexBase + kNumImgTex;
 
 // c[0]: NVN driver constants
 inline constexpr u32 kC0SsboTableBase = 0x110;  ///< + 0x100 * StageSlot + 0x10 * i  (compute uses the TessEval window, 0x310)
 inline constexpr u32 kC0SsboStageStride = 0x100;
 inline constexpr u32 kC0SsboEntrySize = 0x10;   ///< {u32 addr_lo, u32 addr_hi, u32 size, u32 unused}
+/// Compute only: uniform buffer table, entry i = NVN uniform buffer binding i {addr lo, addr hi, size, 0} at 0x210 + 0x10 * i. The NVN
+/// driver's compute path (nvnCommandBufferBindUniformBuffer with the compute stage) writes every binding there and additionally binds
+/// bindings 0..4 as hardware constant buffers c[3..7] (a compute launch has 8 of them); compiled compute shaders read bindings >= 5 with
+/// global loads through this entry. Found by static analysis of the NVN driver (identical in SDK 16.2 and 19.3; docs/shader-translation.md).
+inline constexpr u32 kC0ComputeUboTableBase = 0x210;
+/// Compute only: the dispatch's work group counts x, y, z (u32 each), what compiled shaders read for gl_NumWorkGroups (the driver's
+/// DispatchCompute stores them there before it uploads c[0]; same driver analysis).
+inline constexpr u32 kC0ComputeGroupCount = 0x200;
 inline constexpr u32 kC0BaseVertex = 0x640;
 inline constexpr u32 kC0BaseInstance = 0x644;
 inline constexpr u32 kC0DrawId = 0x648;
@@ -187,6 +203,14 @@ inline constexpr u32 kC2Size = 0x160;
         return -1;
     }
     return static_cast<int>((offset - base) / kC0SsboEntrySize);
+}
+/// Compute: NVN uniform buffer binding of a c[0] offset inside the compute uniform buffer table, or -1 (other stages: always -1).
+[[nodiscard]] constexpr int ComputeUniformSlotFromC0Offset(StageSlot stage, u32 offset) {
+    if (stage != StageSlot::Compute || offset < kC0ComputeUboTableBase || offset >= kC0ComputeUboTableBase + kNumUserUbo * kC0SsboEntrySize ||
+        (offset - kC0ComputeUboTableBase) % kC0SsboEntrySize != 0) {
+        return -1;
+    }
+    return static_cast<int>((offset - kC0ComputeUboTableBase) / kC0SsboEntrySize);
 }
 /// Texture binding slot from a c[2] offset, or -1.
 [[nodiscard]] constexpr int TextureSlotFromC2Offset(u32 offset) {
@@ -213,5 +237,9 @@ inline constexpr u32 kPseudoHandleTag = 0x7C000000;
 
 /// Writes one c[0] storage-buffer table entry ({addr lo, addr hi, size, 0}) for NVN storage buffer `slot` of `stage`.
 void WriteC0StorageEntry(std::span<u8> c0, StageSlot stage, u32 slot, u64 address, u32 size);
+/// Compute: writes the c[0] uniform buffer table entry ({addr lo, addr hi, size, 0}) of NVN uniform buffer binding `slot`.
+void WriteC0ComputeUniformEntry(std::span<u8> c0, u32 slot, u64 address, u32 size);
+/// Compute: writes the work group counts of a dispatch (kC0ComputeGroupCount).
+void WriteC0ComputeGroupCount(std::span<u8> c0, u32 x, u32 y, u32 z);
 
 } // namespace NvnVk::Shaders

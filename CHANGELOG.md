@@ -18,6 +18,18 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
   queue builders: its render targets were created with format NONE). `auto` chooses it for NVN SDKs with measured builder extents
   (`Config::nvn_sdk_version`, new); `sidetable` restores the previous behaviour. Unit tests of the encoding (`BuilderCodec*`) and of the
   body mode in `ExecutorGuestStructs`.
+- **Compute uniform buffers through c[0]**: a compute launch has 8 hardware constant buffers, so the NVN driver binds uniform buffer
+  bindings 0..4 as c[3..7] and writes every binding as `{addr, size}` at c[0] `0x210 + 0x10 * i`; compiled shaders read bindings >= 5
+  with global loads through that entry. Such loads now map to a read-only storage buffer over the uniform buffer (new bindings
+  `kGlobalUboBase..`), and the dispatch fills the table. Found by static analysis of the NVN driver; identical in SDK 16.2 and 19.3.
+- **Work group counts** at c[0] `0x200..0x208` for every dispatch (what compiled shaders read for `gl_NumWorkGroups`).
+- **Texture instructions on image handles** (TXQ for `imageSize()`, handle at c[2] `0x120 + 8 * i`): the image of that slot is bound as
+  a sampled image (new bindings `kImgTexBase..`, layout GENERAL) instead of failing translation.
+- **Alpha test** (`nvnColorStateSetAlphaTest` + `nvnCommandBufferSetAlphaRef`, all functions): a specialisation of fragment shaders that
+  write render target 0, emitted by the recompiler's `RuntimeInfo::alpha_test_*` (compare + discard). `NVNVK_ALPHA_TEST=0` turns it off.
+
+### Changed
+- Universal descriptor set layout: 95 bindings (was 73). Translator ABI version 3 (new cache directory: the first run re-translates).
 
 ## [0.2.0] - 2026-10-17
 

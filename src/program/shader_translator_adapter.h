@@ -43,8 +43,10 @@ public:
 
     /// Runtime info of a non-compute stage: NVN depth mode NEAR_IS_ZERO == Vulkan [0, 1] (no conversion), origin handling is a viewport
     /// flip in the draw path (no Y negate), every previous-stage output is stored, `generic_input_types[i]` = AttributeType of the generic
-    /// input attribute i (vertex stage: from the vertex attribute state; other stages: the default answer).
-    static void FillRuntimeInfo(Shader::RuntimeInfo& runtime, const std::array<u32, 32>& generic_input_types);
+    /// input attribute i (vertex stage: from the vertex attribute state; other stages: the default answer). `alpha_func` is the alpha
+    /// test answer of program_spec.h (0 = no test, else the NVN AlphaFunc 1..7) with its `alpha_ref`: fragment stages only.
+    static void FillRuntimeInfo(Shader::RuntimeInfo& runtime, const std::array<u32, 32>& generic_input_types, u8 alpha_func,
+                                float alpha_ref);
 };
 
 } // namespace NvnVk::Shaders

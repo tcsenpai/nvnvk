@@ -117,8 +117,15 @@ public:
 /// A nearest/clamp sampler for texel-fetch handles whose sampler id is empty (TLD/TLDS read the texture only).
 [[nodiscard]] VkSampler FallbackSampler(ProgramDevice& device);
 
+/// The NVN handle behind a texture binding of the interface: the texture handle of its slot, or the image handle of its slot for a
+/// texture instruction on an image handle (StageInterface::Tex::from_image_table).
+[[nodiscard]] inline u32 TextureHandleOf(const StageInterface::Tex& tex, const StageResources& resources) {
+    return tex.from_image_table ? resources.image_handle[tex.slot] : resources.texture_handle[tex.slot];
+}
+
 /// Zeroes `c0` (kC0Size bytes) and writes the storage-buffer table entries of `resources.storage` for `stage`
-/// ({addr lo, addr hi, size}); the base vertex / base instance / draw id words are not needed (builtins).
+/// ({addr lo, addr hi, size}); compute also gets the uniform buffer table (kC0ComputeUboTableBase) from `resources.uniform`. The base
+/// vertex / base instance / draw id words are not needed (builtins).
 void FillC0Table(std::span<u8> c0, StageSlot stage, const StageResources& resources);
 
 struct DescriptorWriteResult {

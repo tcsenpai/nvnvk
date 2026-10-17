@@ -45,6 +45,7 @@ inline constexpr u32 VectorShuffle = 79, SampledImage = 86, ImageSampleImplicitL
 inline constexpr u32 ImageSampleDrefImplicitLod = 89, ImageSampleDrefExplicitLod = 90, ImageFetch = 95, ImageGather = 96, ImageRead = 98;
 inline constexpr u32 ImageWrite = 99, Image = 100, ImageQuerySizeLod = 103, Bitcast = 124, FNegate = 127, IAdd = 128, FAdd = 129, ISub = 130;
 inline constexpr u32 FSub = 131, IMul = 132, FMul = 133, Select = 169;
+inline constexpr u32 FOrdEqual = 180, FOrdLessThan = 184, FOrdGreaterThan = 186;
 inline constexpr u32 LoopMerge = 246, SelectionMerge = 247, Label = 248, Branch = 249, BranchConditional = 250, Switch = 251, Kill = 252,
                      Return = 253, ReturnValue = 254, Unreachable = 255, TerminateInvocation = 4416;
 } // namespace Op
