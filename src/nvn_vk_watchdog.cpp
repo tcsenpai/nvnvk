@@ -34,6 +34,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_draw.h"
 #include "nvn_vk_rwlock.h"
 #include "nvn_vk_log.h"
@@ -1007,18 +1008,17 @@ std::string Dump(const char* reason, std::string* path_out) {
         add(name.c_str(), RunGuarded(name, fn, 6000));
     }
     add("host threads (signal-captured stacks)", ThreadStacks());
+    add("background file writers", Io::FormatWriterStats(Io::AllWriterStats()));
 
-    // File + log.
+    // File + log. The file is written by the diagnostics writer: a stall caused by a stuck disk must still be reported (the log line
+    // comes first), and the watchdog never joins the stall.
     const int n = g_dump_count.fetch_add(1) + 1;
     std::string path = cfg.dir + "/watchdog_" + std::to_string(::getpid()) + "_" + std::to_string(n) + ".txt";
-    ::mkdir(cfg.dir.c_str(), 0755);
-    if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
-        std::fwrite(out.data(), 1, out.size(), f);
-        std::fclose(f);
-    } else {
+    if (!Io::WriteFileAsync(Io::DiagWriter(), path, out, /*make_dirs=*/true)) {
         path.clear();
     }
-    NVNVK_LOG_ERROR("WATCHDOG: %s -- full diagnosis (%zu bytes) in %s", reason, out.size(), path.empty() ? "(file write failed)" : path.c_str());
+    NVNVK_LOG_ERROR("WATCHDOG: %s -- full diagnosis (%zu bytes) in %s", reason, out.size(),
+                    path.empty() ? "(not written: the file writer's queue is full)" : path.c_str());
     // Headline lines in the log itself: the calls still running, the waits, the timeline.
     {
         std::string head = HeaderReport(reason, now) + "\n";
@@ -1055,6 +1055,14 @@ std::string Dump(const char* reason, std::string* path_out) {
             NVNVK_LOG_ERROR("WATCHDOG: timeline last submitted %llu, completed %llu",
                             static_cast<unsigned long long>(ctx->LastSubmittedValue()),
                             static_cast<unsigned long long>(ctx->CompletedValue()));
+        }
+        for (const Io::WriterStats& w : Io::AllWriterStats()) {
+            if (w.running_ms > 1000.0 || w.dropped != 0) {
+                NVNVK_LOG_ERROR("WATCHDOG: background writer %s: current write running for %.0f ms, %llu queued, %llu dropped (slow disk; "
+                                "no game or render thread waits for it)",
+                                w.name.c_str(), w.running_ms, static_cast<unsigned long long>(w.pending_ops),
+                                static_cast<unsigned long long>(w.dropped));
+            }
         }
     }
     if (!path.empty()) {

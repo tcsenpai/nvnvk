@@ -14,11 +14,19 @@
 #include <mutex>
 #include <set>
 
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_runtime.h"
 
 namespace NvnVk::FrameDump {
 
 namespace {
+
+/// The dump files (PNG per render target: large) go through their own generous writer: the replay/present thread that records
+/// them never writes to disk itself. Created on first use, never destroyed.
+Io::AsyncWriter& DumpWriter() {
+    static Io::AsyncWriter* w = new Io::AsyncWriter("NvnDumpIO", std::size_t{1} << 30);
+    return *w;
+}
 
 struct Config {
     std::string dir;
@@ -59,8 +67,7 @@ Config& Cfg() {
         if (c.frames.empty() && c.trigger.empty()) {
             c.frames.insert(180);
         }
-        std::error_code ec;
-        std::filesystem::create_directories(c.dir, ec);
+        DumpWriter().Submit([dir = c.dir] { std::error_code ec; std::filesystem::create_directories(dir, ec); }, c.dir.size());
         c.enabled = true;
         NVNVK_LOG_INFO("frame dump: directory %s, %zu frame(s), first %llu", c.dir.c_str(), c.frames.size(),
                        static_cast<unsigned long long>(*c.frames.begin()));
@@ -151,11 +158,7 @@ bool WritePng(const std::string& path, const std::vector<u8>& rgba, u32 w, u32 h
     Chunk(png, "IHDR", ihdr);
     Chunk(png, "IDAT", z);
     Chunk(png, "IEND", {});
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) return false;
-    std::fwrite(png.data(), 1, png.size(), f);
-    std::fclose(f);
-    return true;
+    return Io::WriteFileAsync(DumpWriter(), path, std::string(png.begin(), png.end()));
 }
 
 // ---- texel conversion -----------------------------------------------------------------------------------
@@ -338,7 +341,8 @@ void OnPresent(Context& ctx, Texture& presented) {
     // the next frame is recorded if it is on the list, or if the trigger file asks for dumps (its content = number of
     // consecutive frames, default 1; the file is consumed)
     static u64 trigger_left = 0;
-    if (!cfg.trigger.empty() && trigger_left == 0) {
+    static std::atomic<bool> removal_pending{false}; // the file stays until the writer removed it: do not consume it twice
+    if (!cfg.trigger.empty() && trigger_left == 0 && !removal_pending.load()) {
         std::error_code ec;
         if (std::filesystem::exists(cfg.trigger, ec)) {
             u64 n = 0;
@@ -348,7 +352,14 @@ void OnPresent(Context& ctx, Texture& presented) {
                 std::fclose(f);
             }
             trigger_left = n ? n : 1;
-            std::filesystem::remove(cfg.trigger, ec);
+            removal_pending.store(true);
+            DumpWriter().Submit(
+                [path = cfg.trigger] {
+                    std::error_code e;
+                    std::filesystem::remove(path, e);
+                    removal_pending.store(false);
+                },
+                cfg.trigger.size());
             NVNVK_LOG_INFO("frame dump: trigger consumed, dumping the next %llu frame(s)", static_cast<unsigned long long>(trigger_left));
         }
     }
@@ -431,10 +442,7 @@ void OnPresent(Context& ctx, Texture& presented) {
     }
     for (std::size_t i = 0; i < images.size(); ++i) json += images[i] + (i + 1 < images.size() ? ",\n" : "\n");
     json += "  ]\n}\n";
-    if (std::FILE* f = std::fopen((base + ".json").c_str(), "wb")) {
-        std::fwrite(json.data(), 1, json.size(), f);
-        std::fclose(f);
-    }
+    Io::WriteFileAsync(DumpWriter(), base + ".json", std::move(json));
     NVNVK_LOG_INFO("frame dump: frame %llu: %zu draws, %zu images -> %s.json", static_cast<unsigned long long>(frame),
                    draws.size(), images.size(), base.c_str());
 }

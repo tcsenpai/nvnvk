@@ -56,12 +56,14 @@ struct alignas(64) CoreSlot {
 };
 
 struct State {
-    std::mutex mutex; // rings list, names, file
+    std::mutex mutex; // rings list, names, `out`
     std::vector<Ring*> rings;
     std::unordered_map<std::string, u16> name_ids;
     std::vector<std::string> names; // names[id - 1]
     std::size_t names_written{0};
-    std::FILE* file{};
+    std::FILE* file{};       ///< written only under file_mutex, never under `mutex` (NewRing/NameStr run on game threads)
+    std::mutex file_mutex;
+    std::string out;         ///< encoded chunks waiting for the file (under `mutex`)
     std::function<std::string()> snapshot;
     std::thread flusher;
     std::thread sampler;
@@ -122,15 +124,30 @@ void Push(const Rec& rec) {
     r->head.store(h + 1, std::memory_order_release);
 }
 
+/// Encodes a chunk into s.out; the caller holds s.mutex. WriteOut() does the file I/O without it.
 void WriteChunk(State& s, u32 type, u32 host_tid, const void* data, std::size_t bytes) {
     if (s.written > s.max_bytes) {
         return;
     }
     s.written += bytes + 16;
     const u32 hdr[4] = {type, static_cast<u32>(bytes), host_tid, 0};
-    std::fwrite(hdr, sizeof(hdr), 1, s.file);
+    s.out.append(reinterpret_cast<const char*>(hdr), sizeof(hdr));
     if (bytes) {
-        std::fwrite(data, 1, bytes, s.file);
+        s.out.append(static_cast<const char*>(data), bytes);
+    }
+}
+
+/// Writes the encoded chunks (flusher thread / exit). Caller holds no lock.
+void WriteOut(State& s) {
+    std::string chunk;
+    {
+        std::scoped_lock lock{s.mutex};
+        chunk.swap(s.out);
+    }
+    std::scoped_lock lock{s.file_mutex};
+    if (s.file && !chunk.empty()) {
+        std::fwrite(chunk.data(), 1, chunk.size(), s.file);
+        std::fflush(s.file);
     }
 }
 
@@ -146,7 +163,7 @@ std::string ReadComm(u32 tid) {
 /// Writes everything not yet written. Caller holds no lock.
 void FlushAll(bool with_threads) {
     State& s = S();
-    std::scoped_lock lock{s.mutex};
+    std::unique_lock lock{s.mutex};
     if (!s.file) {
         return;
     }
@@ -186,7 +203,8 @@ void FlushAll(bool with_threads) {
         }
         r->flushed = head;
     }
-    std::fflush(s.file);
+    lock.unlock();
+    WriteOut(s);
 }
 
 void FlusherLoop() {
@@ -214,6 +232,7 @@ void FlusherLoop() {
                     WriteChunk(s, 4, 0, text.data(), text.size());
                 }
             }
+            WriteOut(s);
         }
         lock.lock();
     }
@@ -311,7 +330,7 @@ struct Init {
             s.sampler.join();
         }
         FlushAll(true);
-        std::scoped_lock lock{s.mutex};
+        std::scoped_lock lock{s.mutex, s.file_mutex};
         if (s.file) {
             std::fclose(s.file);
             s.file = nullptr;

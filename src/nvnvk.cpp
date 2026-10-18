@@ -27,6 +27,7 @@
 #include <fmt/format.h>
 
 #include "catalog/nvn_dispatch.h"
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_api.h"
 #include "nvn_vk_builder_state.h"
 #include "nvn_vk_canary.h"
@@ -150,7 +151,7 @@ u64 g_trace_budget = 0; // NVNVK_NATIVE_TRACE_CALLS: write the first N calls (re
 std::atomic<u64> g_trace_used{0};
 std::string g_trace_only; // NVNVK_NATIVE_TRACE_ONLY=<name,name,...>: ",name,name," (only these functions are traced and counted against the budget)
 std::mutex g_trace_mutex;
-std::FILE* g_trace_file = nullptr;
+Io::AsyncFile g_trace_file; ///< NVNVK_NATIVE_TRACE_CALLS: written on the diagnostics writer (the calls run on guest threads)
 
 // ---- host-side guest memory writes -----------------------------------------------------------------------------
 // HLE services (file reads into the game's pools), kernel copies and recompiler hooks write guest memory through the host's own
@@ -451,11 +452,7 @@ void WriteReportFile(const char* title) {
     if (g_report_path.empty()) {
         return;
     }
-    const std::string text = BuildReportImpl(title);
-    if (std::FILE* f = std::fopen(g_report_path.c_str(), "wb")) {
-        std::fwrite(text.data(), 1, text.size(), f);
-        std::fclose(f);
-    }
+    Io::WriteFileAsync(Io::DiagWriter(), g_report_path, BuildReportImpl(title));
 }
 
 // ---- end-of-run summary for users (always on) -----------------------------------------------------------------
@@ -483,19 +480,19 @@ std::string BuildSummaryImpl(const char* title) {
     for (std::size_t i = 0; i < cats.size() && i < 10; ++i) {
         out += fmt::format("  {:9} x ({} suppressed): {}\n", cats[i].count, cats[i].suppressed, cats[i].example.substr(0, 240));
     }
+    out += "background file writers (no game or render thread writes to disk; a full queue drops instead of waiting):\n";
+    for (const auto& w : Io::AllWriterStats()) {
+        out += "  " + Io::FormatWriterStats({w});
+    }
     return out;
 }
 
+/// The summary is rewritten every 5 s: on the diagnostics writer (temp file + rename there), a rewrite still queued is replaced.
 void WriteSummaryText(const std::string& text) {
     if (g_summary_path.empty()) {
         return;
     }
-    const std::string tmp = g_summary_path + ".tmp";
-    if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
-        std::fwrite(text.data(), 1, text.size(), f);
-        std::fclose(f);
-        std::rename(tmp.c_str(), g_summary_path.c_str());
-    }
+    Io::WriteFileAsync(Io::DiagWriter(), g_summary_path, text);
 }
 
 void WriteSummaryFile(const char* title) {
@@ -511,11 +508,7 @@ std::thread g_perf_thread;
 /// NVNVK_PERF_LOG=<file>: one JSON object per interval (NVNVK_PERF_INTERVAL_MS, default 1000) with the deltas of every performance
 /// counter: the data the performance notes (docs/performance.md) are computed from (tools/perf/perf_report.py).
 void PerfLogLoop(std::string path) {
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) {
-        LOG_E("NVN native: cannot open NVNVK_PERF_LOG {}", path);
-        return;
-    }
+    Io::AsyncFile f{Io::DiagWriter(), path, "wb"};
     const char* iv = GetEnv("NVNVK_PERF_INTERVAL_MS");
     const int interval_ms = iv ? std::max(50, std::atoi(iv)) : 1000;
     std::map<std::string, u64> last;
@@ -548,12 +541,11 @@ void PerfLogLoop(std::string path) {
             put(fmt::format("blk[{}]_n", b.what), b.count);
         }
         line += "}\n";
-        std::fwrite(line.data(), 1, line.size(), f);
-        std::fflush(f);
+        f.Append(std::move(line));
         last_presents = presents;
         last_t = now;
     }
-    std::fclose(f);
+    f.Close();
 }
 u64 g_stats_ticks = 0;
 
@@ -687,7 +679,9 @@ bool Initialize(const Config& config, Host& host) {
             g_summary_path = s && *s ? std::string{s} : (dir.empty() ? std::string{} : dir + "/last_run_summary.txt");
             if (!g_summary_path.empty()) {
                 const std::string prev = g_summary_path.substr(0, g_summary_path.find_last_of('/') + 1) + "previous_run_summary.txt";
-                std::rename(g_summary_path.c_str(), prev.c_str()); // ENOENT on the first run is fine
+                // queued before the first rewrite of the summary (one writer: submission order)
+                Io::DiagWriter().Submit([from = g_summary_path, to = prev] { std::rename(from.c_str(), to.c_str()); },
+                                        g_summary_path.size() + prev.size());
             }
         }
     }
@@ -697,7 +691,7 @@ bool Initialize(const Config& config, Host& host) {
             g_trace_only = std::string{","} + only + ",";
         }
         const char* tf = GetEnv("NVNVK_NATIVE_TRACE_FILE");
-        g_trace_file = std::fopen(tf && *tf ? tf : StatePath("nvn_native_trace.txt").c_str(), "wb");
+        g_trace_file = Io::AsyncFile{Io::DiagWriter(), tf && *tf ? std::string{tf} : StatePath("nvn_native_trace.txt"), "wb"};
     }
     g_call_profile = GetEnv("NVNVK_CALL_PROFILE") != nullptr;
     BuilderState::Configure(config.nvn_sdk_version);
@@ -902,10 +896,16 @@ void Shutdown() {
     WriteSummaryText(summary);
     LOG_I("NVN native final report:\n{}", text);
     if (!g_report_path.empty()) {
-        if (std::FILE* f = std::fopen(g_report_path.c_str(), "wb")) {
-            std::fwrite(text.data(), 1, text.size(), f);
-            std::fclose(f);
-        }
+        Io::WriteFileAsync(Io::DiagWriter(), g_report_path, text);
+    }
+    {
+        std::scoped_lock lock{g_trace_mutex};
+        g_trace_file.Close();
+    }
+    // The final summary, report, telemetry and dumps reach the disk now, within a time limit: a stuck disk never hangs exit.
+    if (!Io::DiagWriter().Flush(Io::AsyncWriter::kDefaultStopTimeout)) {
+        LOG_W("NVN native: diagnostics files still being written after {} ms at exit (slow disk): the last summary may be missing",
+              Io::AsyncWriter::kDefaultStopTimeout.count());
     }
     SetLogSink(nullptr);
     g_host.store(nullptr, std::memory_order_release);
@@ -930,13 +930,14 @@ void WriteReports(const char* title) {
 
 void DumpDiagnosis(const char* reason) {
     Watchdog::Dump(reason);
+    // The caller is about to abort (guest nn::diag::detail::Abort): let the queued dump and reports reach the disk, bounded.
+    Io::DiagWriter().Flush(Io::AsyncWriter::kDefaultStopTimeout);
 }
 
 void TraceWrite(const std::string& line) {
     std::scoped_lock lock{g_trace_mutex};
-    if (g_trace_file) {
-        std::fwrite(line.data(), 1, line.size(), g_trace_file);
-        std::fflush(g_trace_file);
+    if (g_trace_file.Valid()) {
+        g_trace_file.Append(line);
     }
 }
 

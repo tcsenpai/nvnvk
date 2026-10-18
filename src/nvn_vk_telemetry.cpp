@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <sys/resource.h>
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_firstuse.h"
 #include "nvn_vk_log.h"
 #include "nvn_vk_pacing.h"
@@ -163,9 +164,10 @@ public:
     }
 
     // ---- state under m ----
-    std::FILE* file{};
+    /// The CSV: every row is appended on the diagnostics writer thread (OnFrame runs on the present path: it never waits for the
+    /// disk; a row the full queue refuses is counted in rows_dropped instead).
+    Io::AsyncFile file;
     bool header_written{};
-    bool open_failed{};
     bool finished{};
     std::vector<std::pair<std::string, std::string>> meta;
     std::vector<std::string> events_before_open;
@@ -183,6 +185,7 @@ public:
     std::unordered_map<u64, std::pair<double, DisplaySource>> early_display; ///< display time before the row exists, by frame
     std::vector<Compact> compact;
     u64 rows_written{};
+    u64 rows_dropped{}; ///< rows the diagnostics writer refused (queue full: the disk is stuck)
     u64 rows_with_display{};
     double last_summary_ms{0.0};
     double newest_ms{0.0};
@@ -196,11 +199,12 @@ public:
     double last_step_ms{kNaN};
 
     void Reset() {
-        if (file) {
-            std::fclose(file);
-            file = nullptr;
+        if (file.Valid()) {
+            file.Close();
+            file = {};
         }
-        header_written = open_failed = finished = false;
+        header_written = finished = false;
+        rows_dropped = 0;
         events_before_open.clear();
         t0_ms = prev_t_guest = prev_cpu_ms = kNaN;
         have_perf = false;
@@ -227,25 +231,20 @@ public:
     }
 
     void OpenIfNeeded() {
-        if (file || open_failed || finished) return;
-        file = std::fopen(path.c_str(), "w");
-        if (!file) {
-            open_failed = true;
-            NVNVK_LOG_ERROR("NVNVK_TELEMETRY: cannot open %s", path.c_str());
-            return;
-        }
-        std::fprintf(file, "# telemetry_version=2\n");
+        if (file.Valid() || finished) return;
+        file = Io::AsyncFile{Io::DiagWriter(), path, "w"};
+        std::string head = "# telemetry_version=2\n";
         const std::time_t now = std::time(nullptr);
         char tb[64];
         std::strftime(tb, sizeof(tb), "%Y-%m-%dT%H:%M:%S%z", std::localtime(&now));
-        std::fprintf(file, "# start_wall=%s\n", tb);
-        WriteMetaLines();
-        for (const std::string& e : events_before_open) std::fputs(e.c_str(), file);
+        head += std::string{"# start_wall="} + tb + "\n";
+        head += MetaLines();
+        for (const std::string& e : events_before_open) head += e;
         events_before_open.clear();
-        std::fputs("frame,t_guest_ms,t_layer_ms,t_queued_ms,t_done_ms,t_display_ms,disp_src,tgt_ms,disp_dt_ms,shown_vblanks,layer_repeats,late,dropped,"
-                   "replay_ms,gpu_ms,cpu_ms,guest_ms,acq_wait_ms,pace_wait_ms,mode,policy,"
-                   "jit_ms,jit_n,minflt,bklg_ms,gwait_ms,shw_ms,shw_n,upl_ms,upl_n,stg_ms,stg_n,pool_ms,pool_n,obj_ms,ring_ms,sub_ms,gc_ms,oth_ms\n",
-                   file);
+        head += "frame,t_guest_ms,t_layer_ms,t_queued_ms,t_done_ms,t_display_ms,disp_src,tgt_ms,disp_dt_ms,shown_vblanks,layer_repeats,late,dropped,"
+                "replay_ms,gpu_ms,cpu_ms,guest_ms,acq_wait_ms,pace_wait_ms,mode,policy,"
+                "jit_ms,jit_n,minflt,bklg_ms,gwait_ms,shw_ms,shw_n,upl_ms,upl_n,stg_ms,stg_n,pool_ms,pool_n,obj_ms,ring_ms,sub_ms,gc_ms,oth_ms\n";
+        file.Append(std::move(head));
         header_written = true;
         NVNVK_LOG_INFO("NVNVK_TELEMETRY: writing %s (+ .summary.txt)", path.c_str());
     }
@@ -260,10 +259,12 @@ public:
         meta.emplace_back(key, value);
     }
 
-    void WriteMetaLines() {
+    std::string MetaLines() const {
+        std::string out;
         for (const auto& kv : meta) {
-            std::fprintf(file, "# %s=%s\n", kv.first.c_str(), kv.second.c_str());
+            out += "# " + kv.first + "=" + kv.second + "\n";
         }
+        return out;
     }
 
     double Rel(double abs_ms) const { return std::isnan(t0_ms) ? abs_ms : abs_ms - t0_ms; }
@@ -364,7 +365,7 @@ public:
         putf(x.gc_ms);
         putf(x.oth_ms);
         line += '\n';
-        std::fputs(line.c_str(), file);
+        file.Append(std::move(line));
 
         // ---- summary data ----
         ++rows_written;
@@ -401,7 +402,7 @@ public:
     }
 
     void Flush(double now_ms, bool force) {
-        if (!file) return;
+        if (!file.Valid()) return;
         while (!pending.empty()) {
             Row& front = pending.front();
             const bool have_next = pending.size() >= 2;
@@ -419,7 +420,7 @@ public:
             }
             pending.pop_front();
         }
-        std::fflush(file);
+        rows_dropped = file.Dropped();
     }
 };
 
@@ -611,6 +612,11 @@ std::string BuildSummary(State& st, double now_ms) {
         out += " " + kv.first + "=" + std::to_string(kv.second);
     }
     out += ")\n";
+    if (st.rows_dropped != 0) {
+        std::snprintf(b, sizeof(b), "CSV rows dropped %llu (the background writer's queue was full: the disk stalled; the statistics "
+                      "below still include them)\n", static_cast<unsigned long long>(st.rows_dropped));
+        out += b;
+    }
     std::vector<float> disp, gdt;
     disp.reserve(n);
     gdt.reserve(n);
@@ -733,12 +739,7 @@ std::string BuildSummary(State& st, double now_ms) {
 void WriteSummaryFile(State& st, double now_ms) {
     st.last_summary_ms = now_ms;
     if (st.path.empty()) return;
-    const std::string text = BuildSummary(st, now_ms);
-    const std::string file = st.path + ".summary.txt";
-    if (std::FILE* f = std::fopen(file.c_str(), "w")) {
-        std::fwrite(text.data(), 1, text.size(), f);
-        std::fclose(f);
-    }
+    Io::WriteFileAsync(Io::DiagWriter(), st.path + ".summary.txt", BuildSummary(st, now_ms));
 }
 
 } // namespace
@@ -781,8 +782,8 @@ void Event(const std::string& text) {
     char b[64];
     std::snprintf(b, sizeof(b), "#event t_ms=%.3f ", st.Rel(now));
     const std::string line = std::string{b} + text + "\n";
-    if (st.file) {
-        std::fputs(line.c_str(), st.file);
+    if (st.file.Valid()) {
+        st.file.Append(line);
     } else {
         st.events_before_open.push_back(line);
     }
@@ -902,9 +903,9 @@ Metrics EndSession() {
     st.Flush(now, true);
     WriteSummaryFile(st, now);
     const Metrics m = ComputeMetrics(st);
-    if (st.file) {
-        std::fclose(st.file);
-        st.file = nullptr;
+    if (st.file.Valid()) {
+        st.file.Close();
+        st.file = {};
     }
     st.finished = true;
     return m;
@@ -925,11 +926,12 @@ void Finish() {
     st.Flush(now, true);
     WriteSummaryFile(st, now);
     st.finished = true;
-    if (st.file) {
-        std::fclose(st.file);
-        st.file = nullptr;
+    if (st.file.Valid()) {
+        st.file.Close();
+        st.file = {};
     }
-    NVNVK_LOG_INFO("NVNVK_TELEMETRY: %llu frames written to %s", static_cast<unsigned long long>(st.rows_written), st.path.c_str());
+    NVNVK_LOG_INFO("NVNVK_TELEMETRY: %llu frames queued for %s (%llu rows dropped: the writer queue was full)",
+                   static_cast<unsigned long long>(st.rows_written), st.path.c_str(), static_cast<unsigned long long>(st.rows_dropped));
 }
 
 } // namespace NvnVk::Telemetry

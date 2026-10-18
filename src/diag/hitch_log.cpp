@@ -27,8 +27,43 @@ bool g_on = false;
 
 namespace {
 
-std::FILE* g_file = nullptr;
-std::mutex g_mutex;
+std::FILE* g_file = nullptr; ///< written only by the sampler thread (and at exit)
+std::mutex g_mutex;          ///< guards g_buf
+/// Lines waiting for the sampler thread: Event() runs on game and render threads, which must never wait for the disk.
+std::string g_buf;
+unsigned long long g_dropped = 0;
+constexpr std::size_t kMaxBuffered = 16u << 20;
+
+void Append(const char* line) {
+    std::scoped_lock lock{g_mutex};
+    if (g_buf.size() > kMaxBuffered) {
+        ++g_dropped;
+        return;
+    }
+    g_buf += line;
+}
+
+/// Sampler thread / exit: writes what is buffered (outside the lock).
+void Drain() {
+    std::string out;
+    unsigned long long dropped;
+    {
+        std::scoped_lock lock{g_mutex};
+        out.swap(g_buf);
+        dropped = g_dropped;
+        g_dropped = 0;
+    }
+    if (!g_file) {
+        return;
+    }
+    if (dropped) {
+        std::fprintf(g_file, "D dropped=%llu (buffer full: the disk stalled)\n", dropped);
+    }
+    if (!out.empty()) {
+        std::fwrite(out.data(), 1, out.size(), g_file);
+    }
+    std::fflush(g_file);
+}
 
 const char* ThreadName() {
     static thread_local char name[24];
@@ -75,8 +110,7 @@ struct Sampler {
         va_start(ap, fmt);
         std::vsnprintf(buf, sizeof(buf), fmt, ap);
         va_end(ap);
-        std::scoped_lock lock{g_mutex};
-        std::fputs(buf, g_file);
+        Append(buf);
     }
 
     void Refresh() {
@@ -253,6 +287,7 @@ struct Sampler {
                 SampleVm(now);
                 next_vm = now + 100'000'000;
             }
+            Drain();
         }
     }
 };
@@ -269,7 +304,7 @@ struct Init {
         if (!g_file) {
             return;
         }
-        std::setvbuf(g_file, nullptr, _IOLBF, 0);
+        std::setvbuf(g_file, nullptr, _IOFBF, 1 << 16);
         g_on = true;
         g_sampler = new Sampler;
         if (const char* ms = std::getenv("NVNVK_HITCH_MS"); ms && *ms && std::atoi(ms) >= 5) {
@@ -289,6 +324,7 @@ struct Init {
             }
         }
         g_on = false;
+        Drain();
         if (g_file) {
             std::fclose(g_file);
             g_file = nullptr;
@@ -317,11 +353,10 @@ void Event(const char* cat, u64 t0, u64 t1, const char* fmt, ...) {
         std::vsnprintf(detail, sizeof(detail), fmt, ap);
         va_end(ap);
     }
-    std::scoped_lock lock{g_mutex};
-    if (g_file) {
-        std::fprintf(g_file, "E %s %s t0=%llu t1=%llu dur_ms=%.3f %s\n", ThreadName(), cat, static_cast<unsigned long long>(t0),
-                     static_cast<unsigned long long>(t1), static_cast<double>(t1 - t0) / 1e6, detail);
-    }
+    char line[400];
+    std::snprintf(line, sizeof(line), "E %s %s t0=%llu t1=%llu dur_ms=%.3f %s\n", ThreadName(), cat, static_cast<unsigned long long>(t0),
+                  static_cast<unsigned long long>(t1), static_cast<double>(t1 - t0) / 1e6, detail);
+    Append(line);
 }
 
 } // namespace NvnVk::Hitch

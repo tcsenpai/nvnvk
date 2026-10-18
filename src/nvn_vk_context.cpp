@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include "nvn_vk_context.h"
 
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_formats.h"
 #include "nvn_vk_watchdog.h"
 
@@ -844,10 +845,8 @@ std::string Context::MemoryReport(const char* json_path) {
         char* stats = nullptr;
         vmaBuildStatsString(allocator, &stats, VK_TRUE);
         if (stats) {
-            if (std::FILE* f = std::fopen(json_path, "wb")) {
-                std::fwrite(stats, 1, std::strlen(stats), f);
-                std::fclose(f);
-                out += std::string("VMA detailed stats (vmaBuildStatsString) written to ") + json_path + "\n";
+            if (Io::WriteFileAsync(Io::DiagWriter(), json_path, std::string{stats})) {
+                out += std::string("VMA detailed stats (vmaBuildStatsString) queued for ") + json_path + "\n";
             }
             vmaFreeStatsString(allocator, stats);
         }

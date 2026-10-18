@@ -14,6 +14,7 @@
 #pragma once
 
 #include "nvn_vk_env.h"
+#include "nvn_vk_async_writer.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -70,13 +71,11 @@ inline u64 CpuNs() {
 }
 
 struct State {
-    FILE* file{};
+    Io::AsyncFile file; ///< the scopes end on guest/replay threads: lines are written by the diagnostics writer
     u64 threshold_ns{8'000'000};
-    std::mutex mutex;
     State() {
         if (const char* p = ::NvnVk::GetEnv("NVNVK_FIRSTUSE"); p && *p) {
-            file = std::fopen(p, "w");
-            if (file) std::setvbuf(file, nullptr, _IOLBF, 0);
+            file = Io::AsyncFile{Io::DiagWriter(), p, "w"};
         }
         if (const char* m = ::NvnVk::GetEnv("NVNVK_FIRSTUSE_MS"); m && *m) {
             threshold_ns = static_cast<u64>(std::atof(m) * 1e6);
@@ -98,7 +97,7 @@ inline bool g_log = false;
 inline bool g_on = false;
 /// Reads the environment; call once, after the launcher has set it and before any guest thread runs (Nvn::InstallNative).
 inline void Init() {
-    g_log = St().file != nullptr;
+    g_log = St().file.Valid();
     g_on = g_log || TelemetryRequested();
 }
 [[nodiscard]] inline bool Enabled() { return g_on; }
@@ -165,9 +164,10 @@ struct Scope {
         if (parent) parent->child += d;
         t_top = parent;
         if (g_log && !t_acc.in_job && d >= St().threshold_ns) {
-            std::scoped_lock lock{St().mutex};
-            std::fprintf(St().file, "G %s cat=%s dur_ms=%.3f t0=%llu t1=%llu %s\n", ThreadName(), kCatName[cat], d / 1e6,
-                         static_cast<unsigned long long>(t0), static_cast<unsigned long long>(t1), detail ? detail : "");
+            char buf[320];
+            std::snprintf(buf, sizeof(buf), "G %s cat=%s dur_ms=%.3f t0=%llu t1=%llu %s\n", ThreadName(), kCatName[cat], d / 1e6,
+                          static_cast<unsigned long long>(t0), static_cast<unsigned long long>(t1), detail ? detail : "");
+            St().file.Append(buf);
         }
     }
     Scope(const Scope&) = delete;
@@ -213,8 +213,7 @@ inline void JobEnd() {
     if (o < static_cast<int>(sizeof(buf)) - 32) {
         std::snprintf(buf + o, sizeof(buf) - o, " unattrib=%.2f", (wall > attributed ? wall - attributed : 0) / 1e6);
     }
-    std::scoped_lock lock{St().mutex};
-    std::fprintf(St().file, "%s\n", buf);
+    St().file.Append(std::string{buf} + "\n");
 }
 
 /// A guest thread waited `t1 - t0` ns for `what` (object `obj`, job seq `by_seq` that released it, 0 = unknown).
@@ -223,9 +222,10 @@ inline void GuestWait(const char* what, const void* obj, u64 t0, u64 t1, u64 by_
     Tot().guest_wait_ns.fetch_add(t1 - t0, std::memory_order_relaxed);
     Tot().guest_wait_n.fetch_add(1, std::memory_order_relaxed);
     if (!g_log || t1 - t0 < St().threshold_ns) return;
-    std::scoped_lock lock{St().mutex};
-    std::fprintf(St().file, "W %s %s obj=%p dur_ms=%.3f t0=%llu t1=%llu by_seq=%llu\n", ThreadName(), what, obj, (t1 - t0) / 1e6,
-                 static_cast<unsigned long long>(t0), static_cast<unsigned long long>(t1), static_cast<unsigned long long>(by_seq));
+    char buf[320];
+    std::snprintf(buf, sizeof(buf), "W %s %s obj=%p dur_ms=%.3f t0=%llu t1=%llu by_seq=%llu\n", ThreadName(), what, obj, (t1 - t0) / 1e6,
+                  static_cast<unsigned long long>(t0), static_cast<unsigned long long>(t1), static_cast<unsigned long long>(by_seq));
+    St().file.Append(buf);
 }
 
 } // namespace NvnVk::FirstUse

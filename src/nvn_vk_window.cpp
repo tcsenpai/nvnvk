@@ -19,6 +19,7 @@
 #include <vk_mem_alloc.h>
 
 #include "nvnvk/diag/crit_trace.h"
+#include "nvn_vk_async_writer.h"
 #include "nvn_vk_draw.h"
 #include "nvn_vk_executor.h"
 #include "nvn_vk_frame_dump.h"
@@ -130,7 +131,7 @@ public:
         return log;
     }
     /// Counts this present; true when it must be recorded.
-    bool Wants() { return file_ && (counter_++ % every_) == 0; }
+    bool Wants() { return file_.Valid() && (counter_++ % every_) == 0; }
 
     /// Records the downscale + readback into `cmd` (the presented picture is in TRANSFER_SRC_OPTIMAL).
     bool Record(Context& ctx, VkCommandBuffer cmd, VkImage src, VkRect2D src_rect) {
@@ -187,16 +188,20 @@ public:
         ctx.WaitTimeline(timeline_value, ~0ull);
         ctx.InvalidateHostBuffer(buffer_);
         const auto* rgba = static_cast<const u8*>(buffer_.mapped);
-        std::vector<u8> luma(static_cast<std::size_t>(w_) * h_);
-        for (std::size_t i = 0; i < luma.size(); ++i) {
-            luma[i] = static_cast<u8>((rgba[i * 4] * 77 + rgba[i * 4 + 1] * 150 + rgba[i * 4 + 2] * 29) >> 8);
+        std::string rec(sizeof(host_ms) + sizeof(present_index) + sizeof(w_) + sizeof(h_) + static_cast<std::size_t>(w_) * h_, '\0');
+        char* p = rec.data();
+        std::memcpy(p, &host_ms, sizeof(host_ms));
+        p += sizeof(host_ms);
+        std::memcpy(p, &present_index, sizeof(present_index));
+        p += sizeof(present_index);
+        std::memcpy(p, &w_, sizeof(w_));
+        p += sizeof(w_);
+        std::memcpy(p, &h_, sizeof(h_));
+        p += sizeof(h_);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(w_) * h_; ++i) {
+            p[i] = static_cast<char>(static_cast<u8>((rgba[i * 4] * 77 + rgba[i * 4 + 1] * 150 + rgba[i * 4 + 2] * 29) >> 8));
         }
-        std::fwrite(&host_ms, sizeof(host_ms), 1, file_);
-        std::fwrite(&present_index, sizeof(present_index), 1, file_);
-        std::fwrite(&w_, sizeof(w_), 1, file_);
-        std::fwrite(&h_, sizeof(h_), 1, file_);
-        std::fwrite(luma.data(), 1, luma.size(), file_);
-        std::fflush(file_);
+        file_.Append(std::move(rec)); // present path: the diagnostics writer does the I/O (a full queue drops the record)
     }
 
 private:
@@ -222,10 +227,7 @@ private:
             pos = comma + 1;
         }
         h_ = w_ * 9 / 16;
-        file_ = std::fopen(path.c_str(), "wb");
-        if (!file_) {
-            NVNVK_LOG_ERROR("NVNVK_FRAME_LOG: cannot open %s", path.c_str());
-        }
+        file_ = Io::AsyncFile{Io::DiagWriter(), path, "wb"};
     }
 
     bool EnsureResources(Context& ctx) {
@@ -253,7 +255,7 @@ private:
         return buffer_.buffer != VK_NULL_HANDLE;
     }
 
-    std::FILE* file_{};
+    Io::AsyncFile file_;
     u64 every_{1};
     u64 counter_{};
     u32 w_{320}, h_{180};
@@ -297,16 +299,17 @@ public:
         sumsq_ += dt_ms * dt_ms;
         max_ = std::max(max_, dt_ms);
         if (interval >= 1 && dt_ms > 1.25 * interval * (1000.0 / 60.0)) ++late_;
-        if (log_ == nullptr && !log_tried_) {
+        if (!log_.Valid() && !log_tried_) {
             log_tried_ = true;
             if (const char* path = ::NvnVk::GetEnv("NVNVK_PACING_LOG"); path && *path) {
-                log_ = std::fopen(path, "w");
-                if (log_) std::fputs("t_ms,dt_ms,mode,interval,shown,locked_vblanks\n", log_);
+                log_ = Io::AsyncFile{Io::DiagWriter(), path, "w"};
+                log_.Append("t_ms,dt_ms,mode,interval,shown,locked_vblanks\n");
             }
         }
-        if (log_) {
-            std::fprintf(log_, "%.3f,%.3f,%s,%d,%d,%ld\n", t_ms, dt_ms, ModeName(mode), interval, shown ? 1 : 0, locked);
-            if ((n_ & 63) == 0) std::fflush(log_);
+        if (log_.Valid()) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "%.3f,%.3f,%s,%d,%d,%ld\n", t_ms, dt_ms, ModeName(mode), interval, shown ? 1 : 0, locked);
+            log_.Append(line);
         }
     }
 
@@ -342,7 +345,7 @@ private:
     u64 n_{};
     double sum_{}, sumsq_{}, max_{};
     u64 late_{};
-    std::FILE* log_{};
+    Io::AsyncFile log_;
     bool log_tried_{};
 };
 
