@@ -8,10 +8,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
-## [Unreleased]
+## [0.4.0] - 2026-10-18
 
 Pre-rendered movies of the second title (eow-nvn) play: its media library gets the platform description of its movie textures, and the
-layer's blocking waits no longer hold the guest's emulated core.
+layer's long blocking waits no longer hold the guest's emulated core (title movie: 98 % of the frames Eden's own GPU path shows in the
+first 28 s, SSIM 0.986 against it). The first title (za-nvn) keeps its measured behaviour (A/B below). `kApiVersion` 0.3 (new optional
+`Host` calls).
 
 ### Added
 
@@ -21,14 +23,30 @@ layer's blocking waits no longer hold the guest's emulated core.
   engines write (reported by the host with `OnHostWrite`) reach the image. `nvnSyncGetNvRmSyncNVX` and `nvnSyncInitializeFromNvRmSyncNVX`
   are catalogued as loud not-implemented (false). The catalogue has 538 rows (generator source `observed` for the three NVX names).
   Unit tests `NvRmSurface*`, GPU test `ExecutorNvRmSurfaceInterop`.
-- **Guest kernel sleeps for blocking waits**: new optional `Host::DeferGuestSleep(ns)` / `DeferGuestRetry(ns)`. The acquire frame pacing
+- **Guest kernel sleeps for blocking waits**: new optional `Host::DeferGuestSleep(ns)` / `DeferGuestRetry(ns)`. A host-side wait inside
+  a call holds the whole emulated core: on the second title's title movie the decoder threads that share the render thread's core then
+  decoded at the game's frame rate and every movie frame was dropped (2 shown; wake-up latency of a decoder wait 15.9 ms, 0.5 ms with
+  guest sleeps). Now an acquire frame-pacing wait longer than one 60 Hz period (the 30 fps grid: boot hold, 30 fps games, their movies)
   sleeps the render thread in the host's kernel after the call, and `nvnSyncWait` waits at most 0.3 ms on the host before it continues
   as 0.5 ms kernel sleeps with the call repeated by the guest (series keyed by guest thread id and sync address, the first call's deadline
-  kept, a met condition on a repeated call reported as `CONDITION_SATISFIED`; logic in `src/nvn_vk_guest_wait.h`). A host-side wait inside
-  a call holds the whole emulated core: on the second title's title movie the decoder threads that share the render thread's core then
-  decoded at the game's frame rate and every movie frame was dropped (2 shown; 1055 with guest sleeps, wake-up latency of a decoder wait
-  15.9 -> 0.5 ms). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits. Report lines: acquire pacing waits slept in the guest kernel,
-  `nvnSyncWait` calls continued after a guest kernel sleep. Unit tests `GuestWait*`, GPU test `ExecutorSyncGuestRetry`.
+  kept, a met condition on a repeated call reported as `CONDITION_SATISFIED`). A per-thread policy keeps a thread's waits on the host for
+  10 s when 4 of a window of 256 of its sleeps came back more than 1 ms late (`GuestWait::Policy`; logic in `src/nvn_vk_guest_wait.h`):
+  sleeping in every wait made 28-35 % of the first title's frame intervals longer than 1.25 frames (its core's other threads run long and
+  are not time-sliced, so its render thread resumed late). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits; `pace` / `sync` select
+  one wait, `always` turns the policy off. Report lines: acquire pacing waits slept in the guest kernel, `nvnSyncWait` calls continued
+  after a guest kernel sleep with their resume lateness, policy holds. Unit tests `GuestWait*`, GPU test `ExecutorSyncGuestRetry`.
+
+### Measured
+
+- Second title, title movie (first 28 s, n = 1): 921 movie frames rendered vs 938 on Eden's own GPU path (98 %; 0.3.0: black), SSIM
+  against that path at matched seconds median 0.986 (n = 9 shots); 4 boots to gameplay, gameplay SSIM 0.993-0.994; gameplay A/B against
+  0.3.0 (n = 2 per arm, idle): 48.3 / 46.6 vs 48.9 / 46.6 fps, CPU per frame at parity; Vulkan validation with synchronisation checks
+  from the title movie through about 320 s of gameplay: 0 errors, 0 warnings.
+- First title, district benchmark without presentation (n = 4 interleaved against 0.3.0, warm caches): idle 60.0 fps in both (one 0.3.0
+  run 57.2), frame intervals longer than 1.25 frames median 0.56 % vs 2.48 %, p99 19.5-21.3 vs 19.7-28.3 ms; walking 59.70 vs 59.57 fps
+  (n = 3 vs 4), p99 24.5 vs 24.9 ms; validation 100 s: 0 errors, 0 warnings. 20 boots with empty caches: no early-boot crash (the boot
+  race, estimated at 1-3 % of boots, had hit 1 of 58 runs of the development builds); 19 reached the district 12.5-16.6 s after
+  Continue, one was still loading when the run ended 27 s after it (a known slow-load stall: presents had just resumed).
 
 ### Fixed
 

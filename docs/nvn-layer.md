@@ -501,7 +501,7 @@ sleeps in every wait, but 28-35 % of its frame intervals were longer than 1.25 f
 sleeps came back 0.3-0.4 ms late on average and 5-11 % of them more than 1 ms late, ~7 per frame, more than the frame's slack; and a
 kernel sleep for the 60 fps pacing slack changed its frame structure (episodes of 25-40 ms frames). Neither a longer first host slice
 (2 ms) nor waking early from the pacing sleep helped (34-40 % in 4 of 6 runs); the policy plus the one-period limit for pacing sleeps did
-(see the CHANGELOG for the A/B against 0.3.0). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits; `pace`, `sync` and `always` select
+(A/B against 0.3.0: [performance.md section 5d](performance.md#5d-release-040-guest-kernel-sleeps-the-first-title-against-030-the-second-titles-movies)). `NVNVK_GUEST_SLEEP=0` restores the host-thread waits; `pace`, `sync` and `always` select
 the variants above.
 
 *Sources: src/nvn_vk_nvrm.{h,cpp}; src/api/nvn_vk_api_texture.cpp; src/nvn_vk_memory_pool.cpp; src/nvn_vk_sync.cpp; src/nvn_vk_guest_wait.h; src/nvn_vk_window.cpp (PaceAcquire)*

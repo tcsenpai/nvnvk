@@ -25,13 +25,14 @@ Eden fork za-nvn and cut out of it as its own repository; nvn-native is the game
 
 ## Status
 
-- **Pre-1.0** (`kApiVersion` 0.2; the C++ API has no ABI promise and changes with the version). Linux x86-64 only: the write tracker uses
+- **Pre-1.0** (`kApiVersion` 0.3; the C++ API has no ABI promise and changes with the version). Linux x86-64 only: the write tracker uses
   `mprotect` and `SIGSEGV`, the watchdog reads `/proc`. Built and tested with GCC 16.2.1 only.
 - **Two titles have been run on it** (each through a game repository on nvn-native: za-nvn and eow-nvn). The first calls 251 of the 535 NVN
-  functions, the second 191; functions neither calls are **untested**. Of the 535 names, 427 have an implementation, 87 are documented no-op
-  or constant-answer stubs (debug labels, hardware cache hints, ...), and 21 are loud stubs that log one "not implemented" error and return 0
-  so that the program keeps running ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)). The second
-  title also resolves three NVIDIA video-interop extension names that are not in the catalogue (its movies stay black).
+  functions of the main catalogue, the second 191 of them plus one vendor-interop function; functions neither calls are **untested**. Of
+  the 538 catalogued names (535 + three NVIDIA video-interop names the second title resolves), 428 have an implementation, 87 are documented
+  no-op or constant-answer stubs (debug labels, hardware cache hints, ...), and 23 are loud stubs that log one "not implemented" error and
+  return 0 so that the program keeps running ([docs/nvn-layer.md](docs/nvn-layer.md#5-what-is-implemented-stubbed-and-not-implemented)).
+  The second title's pre-rendered movies play (its title movie measured against Eden's own GPU path).
 - Measured on **one machine** (an NVIDIA RTX 4060 laptop GPU, one driver version, one CPU, one Linux distribution), with the za-nvn and
   eow-nvn game executables on nvn-native. Other GPUs and drivers are untested; one early try on an AMD GPU did not render. The numbers and
   their conditions are in [docs/performance.md](docs/performance.md).
@@ -45,7 +46,7 @@ Eden fork za-nvn and cut out of it as its own repository; nvn-native is the game
   tracking and frame pacing all exist elsewhere.
 - It is **not faster** than the emulator's own Maxwell path: on the one scene where both were measured under the same cap (za-nvn game
   executable on nvn-native) they were at parity (30.0 vs 29.9 fps, about 8 % less CPU), and the uncapped comparison was never measured.
-- It does **not work for any game**. One title has been run on it; everything else is untested.
+- It does **not work for any game**. Two titles have been run on it; everything else is untested.
 
 What is offered instead: a reusable implementation of the NVN API with a narrow, documented host interface; a call-level differential
 against the real driver's behaviour; transform feedback implemented from the layout decoded out of the shader control section;

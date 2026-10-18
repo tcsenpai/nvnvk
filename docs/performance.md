@@ -282,6 +282,32 @@ replay and 6-7 ms of GPU per frame, so the limit is the emulated CPU **[inferred
 on the two paths (the layer's telemetry vs Eden's compositor), so only fps and CPU per frame are compared. n = 3 is small: this
 is not a claim that the layer is faster in general.
 
+## 5d. Release 0.4.0: guest kernel sleeps (the first title against 0.3.0, the second title's movies)
+
+0.4.0 lets the acquire pacing (waits longer than one 60 Hz period) and `nvnSyncWait` sleep the guest thread in the emulated kernel
+instead of holding its emulated core, with a per-thread policy that keeps a thread's waits on the host while its sleeps resume late
+([nvn-layer.md section 9.9](nvn-layer.md#99-blocking-waits-and-the-guest-scheduler)).
+
+**First title (za-nvn 0.2.2 on 0.4.0 vs za-nvn 0.2.1 on 0.3.0), district benchmark** **[measured]**: 960x540, no presents, warm caches,
+interleaved, n = 4 per arm (walking: 4 runs of 0.3.0, 3 of 0.4.0). Medians [range]:
+
+| Window | Metric | 0.3.0 | 0.4.0 |
+|---|---|---|---|
+| idle | fps | 59.93 [57.17..60.01] | 60.00 [59.99..60.00] |
+| idle | p99 frame | 21.1 [20.6..28.3] ms | 20.3 [19.5..21.3] ms |
+| idle | frame intervals > 1.25 frames | 2.48 [0.78..10.45] % | 0.56 [0.20..3.92] % |
+| walking | fps | 59.57 | 59.70 |
+| walking | p99 frame | 24.9 ms | 24.5 ms |
+
+**Parity** (the 0.3.0 range includes one run with a host stall). The first version of the change slept in every wait and kept the
+frame rate but made 28-35 % of the idle frame intervals late; the policy and the one-period limit for pacing sleeps removed that.
+20 boots with empty caches: no early-boot crash; 19 reached the district 12.5-16.6 s after Continue, one was in a slow-load stall
+(seen on 0.3.0 as well) when its run ended.
+
+**Second title (eow-nvn 0.2.0)**: title movie frames rendered in the first 28 s 921 vs 938 on Eden's own GPU path (0.3.0: none), SSIM
+against that path 0.986; gameplay against 0.3.0, standing still, n = 2 per arm: 48.3 / 46.6 vs 48.9 / 46.6 fps, CPU per frame 30.7 /
+33.2 vs 31.2 / 33.0 ms: parity **[measured]**.
+
 ## 6. What is not verified
 
 * **The real Wayland 144 Hz display**: the pacing policies, target times, display times, VRR detection and catch-up pacing under real presents are **[unverified]**; only one real session has been recorded (section 2).

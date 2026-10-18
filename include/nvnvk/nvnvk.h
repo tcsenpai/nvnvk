@@ -36,8 +36,8 @@
 namespace NvnVk {
 
 inline constexpr int kApiVersionMajor = 0;
-inline constexpr int kApiVersionMinor = 2;
-/// "0.3.0" (the library's own version string).
+inline constexpr int kApiVersionMinor = 3;
+/// "0.4.0" (the library's own version string).
 [[nodiscard]] const char* VersionString();
 
 /// Bind the library to the host: log sink, guest memory, window callbacks, the Vulkan context settings, the handler of every NVN
