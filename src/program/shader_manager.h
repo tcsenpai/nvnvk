@@ -120,7 +120,9 @@ struct ShaderManagerStats {
     u64 variants{};
     u64 translated{};
     u64 cache_hits{};
-    u64 cache_stores{};
+    u64 cache_stores{};      ///< records written to disk (by the cache's writer thread)
+    ShaderCacheStats cache;  ///< the disk cache in detail (queued/dropped stores, load times, writer state)
+    u64 used_list_dropped{}; ///< used-variant lines the writer queue refused
     u64 failed{};
     u64 urgent_jobs{};
     u64 prefetch_jobs{};     ///< variants queued from the UsedList

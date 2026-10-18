@@ -4,14 +4,21 @@
 #include "nvn_vk_env.h"
 #include "program/shader_cache.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "nvnvk/diag/hitch_log.h"
@@ -127,19 +134,49 @@ bool DecodeCacheRecord(std::span<const u8> bytes, const Hash128& host_key, const
     return true;
 }
 
-ShaderDiskCache::ShaderDiskCache(std::string dir, const Hash128& host_key) : host_key_(host_key) {
+struct ShaderDiskCache::IoState {
+    std::mutex m;
+    /// path -> encoded record queued for writing (served by Load/Contains until the writer renamed it into place)
+    std::unordered_map<std::string, std::shared_ptr<const std::vector<u8>>> pending;
+    std::atomic<u64> stores_queued{0}, stores{0}, stores_dropped{0}, store_failed{0}, erases{0}, bytes_written{0}, stale_temp_removed{0};
+    std::atomic<bool> failure_logged{false};
+
+    void ForgetPending(const std::string& path, const std::vector<u8>* rec) {
+        std::scoped_lock lock{m};
+        if (auto it = pending.find(path); it != pending.end() && it->second.get() == rec) {
+            pending.erase(it);
+        }
+    }
+};
+
+long ShaderDiskCache::TestStoreDelayMs() {
+    static const long ms = [] {
+        const char* v = ::NvnVk::GetEnv("NVNVK_TEST_STORE_DELAY_MS");
+        return v && *v ? std::max(0L, std::strtol(v, nullptr, 10)) : 0L;
+    }();
+    return ms;
+}
+
+std::size_t ShaderDiskCache::DefaultQueueBytes() {
+    const char* v = ::NvnVk::GetEnv("NVNVK_SHADER_STORE_QUEUE_MB");
+    const long mb = v && *v ? std::strtol(v, nullptr, 10) : 64L;
+    return static_cast<std::size_t>(std::max(1L, mb)) << 20;
+}
+
+ShaderDiskCache::ShaderDiskCache(std::string dir, const Hash128& host_key, std::size_t queue_bytes)
+    : host_key_(host_key), io_{std::make_shared<IoState>()}, writer_{"NvnCacheIO", queue_bytes} {
     if (dir.empty()) {
         return;
     }
-    std::error_code ec;
-    const fs::path root = fs::path(dir) / "shaders" / host_key.Hex().substr(16);
-    fs::create_directories(root, ec);
-    if (ec) {
-        NVNVK_LOG_WARN("shader cache: cannot create %s (%s): the cache is disabled", root.c_str(), ec.message().c_str());
-        return;
-    }
-    root_ = root.string();
+    // No directory is created here: the caller may be a guest or render thread. Every record write creates its parent directory
+    // on the writer thread; a cache that cannot be written only loses its stores (counted, logged once).
+    root_ = (fs::path(dir) / "shaders" / host_key.Hex().substr(16)).string();
     SeedFromCompatibleDirs();
+    QueueStaleTempCleanup();
+}
+
+ShaderDiskCache::~ShaderDiskCache() {
+    Close(Io::AsyncWriter::kDefaultStopTimeout);
 }
 
 namespace {
@@ -224,74 +261,260 @@ std::string ShaderDiskCache::PathFor(const Hash128& blob, const std::vector<u8>&
     return (fs::path(root_) / hex.substr(30) / (hex + "-" + AnswersTag(answers) + ".nvs")).string();
 }
 
+namespace {
+
+/// Reads a whole file without updating its access time: with relatime the first read of a fresh record would otherwise dirty the
+/// inode, and on btrfs that joins (and may wait for) a transaction commit on a shader worker.
+bool ReadWholeFile(const std::string& path, std::vector<u8>& out, bool& existed) {
+    existed = false;
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOATIME);
+    if (fd < 0 && errno == EPERM) { // O_NOATIME needs the file owner: a cache shared between users
+        fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    }
+    if (fd < 0) {
+        return false;
+    }
+    existed = true;
+    struct stat st{};
+    bool ok = ::fstat(fd, &st) == 0 && st.st_size > 0;
+    if (ok) {
+        out.resize(static_cast<std::size_t>(st.st_size));
+        std::size_t got = 0;
+        while (got < out.size()) {
+            const ssize_t n = ::read(fd, out.data() + got, out.size() - got);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                break;
+            }
+            got += static_cast<std::size_t>(n);
+        }
+        ok = got == out.size();
+    }
+    ::close(fd);
+    return ok;
+}
+
+void AtomicMax(std::atomic<u64>& slot, u64 value) {
+    u64 cur = slot.load(std::memory_order_relaxed);
+    while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed)) {
+    }
+}
+
+} // namespace
+
 bool ShaderDiskCache::Load(const Hash128& blob, const std::vector<u8>& answers, Record& out) {
     if (!Enabled()) {
         return false;
     }
     NvnVk::Hitch::Scope hitch{"cache_load"};
-    std::ifstream f(PathFor(blob, answers), std::ios::binary | std::ios::ate);
-    if (!f) {
-        ++misses;
+    const std::string path = PathFor(blob, answers);
+    std::shared_ptr<const std::vector<u8>> queued;
+    {
+        std::scoped_lock lock{io_->m};
+        if (auto it = io_->pending.find(path); it != io_->pending.end()) {
+            queued = it->second;
+        }
+    }
+    if (queued && DecodeCacheRecord(*queued, host_key_, blob, answers, out)) {
+        ++hits_;
+        ++hits_from_queue_;
+        return true;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<u8> bytes;
+    bool existed = false;
+    const bool read_ok = ReadWholeFile(path, bytes, existed);
+    const auto us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    ++loads_;
+    load_us_total_ += us;
+    AtomicMax(load_us_max_, us);
+    if (us > 10'000) {
+        ++loads_over_10ms_;
+    }
+    if (!existed) {
+        ++misses_;
         return false;
     }
-    const auto size = static_cast<std::size_t>(f.tellg());
-    std::vector<u8> bytes(size);
-    f.seekg(0);
-    f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
-    if (!f || !DecodeCacheRecord(bytes, host_key_, blob, answers, out)) {
-        ++corrupt;
-        ++misses;
+    if (!read_ok || !DecodeCacheRecord(bytes, host_key_, blob, answers, out)) {
+        ++corrupt_;
+        ++misses_;
         return false;
     }
-    ++hits;
-    bytes_read += size;
+    ++hits_;
+    bytes_read_ += bytes.size();
     return true;
 }
 
-void ShaderDiskCache::Store(const Hash128& blob, const std::vector<u8>& answers, const StageInterface& iface,
+bool ShaderDiskCache::Store(const Hash128& blob, const std::vector<u8>& answers, const StageInterface& iface,
                             const std::vector<u8>& binary) {
     if (!Enabled()) {
-        return;
+        return false;
     }
     NvnVk::Hitch::Scope hitch{"cache_store"};
-    const std::vector<u8> bytes = EncodeCacheRecord(host_key_, blob, answers, iface, binary);
-    const fs::path path = PathFor(blob, answers);
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    // unique temp name per writer, then an atomic rename: concurrent writers/readers never see a partial record
-    static std::atomic<u64> counter{0};
-    const fs::path tmp = path.string() + ".tmp" + std::to_string(counter++) + "." + std::to_string(::getpid());
+    auto rec = std::make_shared<const std::vector<u8>>(EncodeCacheRecord(host_key_, blob, answers, iface, binary));
+    std::string path = PathFor(blob, answers);
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        if (!f) {
-            NVNVK_LOG_WARN("shader cache: cannot write %s", tmp.c_str());
-            fs::remove(tmp, ec);
-            return;
-        }
+        std::scoped_lock lock{io_->m};
+        io_->pending[path] = rec;
     }
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        return;
+    const std::size_t bytes = rec->size() + path.size();
+    const bool queued = writer_.Submit(
+        [io = io_, path, rec] {
+            if (const long delay = TestStoreDelayMs(); delay > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+            }
+            std::error_code ec;
+            fs::create_directories(fs::path(path).parent_path(), ec);
+            // unique temp name per writer, then an atomic rename: concurrent sessions/readers never see a partial record
+            static std::atomic<u64> counter{0};
+            const std::string tmp = path + ".tmp" + std::to_string(counter++) + "." + std::to_string(::getpid());
+            bool ok = false;
+            if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
+                ok = std::fwrite(rec->data(), 1, rec->size(), f) == rec->size();
+                ok = std::fclose(f) == 0 && ok;
+                ok = ok && std::rename(tmp.c_str(), path.c_str()) == 0;
+                if (!ok) {
+                    std::remove(tmp.c_str());
+                }
+            }
+            if (ok) {
+                ++io->stores;
+                io->bytes_written += rec->size();
+            } else {
+                ++io->store_failed;
+                if (!io->failure_logged.exchange(true)) {
+                    NVNVK_LOG_WARN("shader cache: cannot write %s (%s): records are not persisted (logged once)", path.c_str(),
+                                   std::strerror(errno));
+                }
+            }
+            io->ForgetPending(path, rec.get());
+        },
+        bytes);
+    if (!queued) {
+        ++io_->stores_dropped;
+        io_->ForgetPending(path, rec.get());
+        return false;
     }
-    ++stores;
-    bytes_written += bytes.size();
+    ++io_->stores_queued;
+    return true;
 }
 
 bool ShaderDiskCache::Contains(const Hash128& blob, const std::vector<u8>& answers) const {
     if (!Enabled()) {
         return false;
     }
+    const std::string path = PathFor(blob, answers);
+    {
+        std::scoped_lock lock{io_->m};
+        if (io_->pending.contains(path)) {
+            return true;
+        }
+    }
     std::error_code ec;
-    return fs::exists(PathFor(blob, answers), ec);
+    return fs::exists(path, ec);
 }
 
 void ShaderDiskCache::Erase(const Hash128& blob, const std::vector<u8>& answers) {
-    if (Enabled()) {
-        std::error_code ec;
-        fs::remove(PathFor(blob, answers), ec);
+    if (!Enabled()) {
+        return;
     }
+    std::string path = PathFor(blob, answers);
+    {
+        std::scoped_lock lock{io_->m};
+        io_->pending.erase(path);
+    }
+    const std::size_t bytes = path.size();
+    // queued after any store of the same record: the file ends up removed. Dropped (queue full): the bad record stays and the next
+    // session's Load rejects it again.
+    writer_.Submit(
+        [io = io_, path = std::move(path)] {
+            std::error_code ec;
+            if (fs::remove(path, ec)) {
+                ++io->erases;
+            }
+        },
+        bytes);
+}
+
+void ShaderDiskCache::QueueStaleTempCleanup() {
+    const auto started = fs::file_time_type::clock::now();
+    writer_.Submit(
+        [io = io_, root = root_, started] {
+            const pid_t self = ::getpid();
+            std::error_code ec;
+            u64 removed = 0;
+            for (fs::recursive_directory_iterator it{root, ec}, end; !ec && it != end; it.increment(ec)) {
+                std::error_code e2;
+                if (!it->is_regular_file(e2)) {
+                    continue;
+                }
+                const std::string name = it->path().filename().string();
+                const std::size_t tmp = name.find(".nvs.tmp");
+                if (tmp == std::string::npos) {
+                    continue;
+                }
+                // <record>.nvs.tmp<counter>.<pid>: a temp file of a live session (this one or a concurrent one) is in use
+                const std::size_t dot = name.rfind('.');
+                char* endp = nullptr;
+                const long pid = dot > tmp ? std::strtol(name.c_str() + dot + 1, &endp, 10) : 0;
+                bool stale;
+                if (pid > 0 && endp && *endp == '\0') {
+                    stale = pid != self && ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
+                } else {
+                    stale = it->last_write_time(e2) < started;
+                }
+                if (stale && fs::remove(it->path(), e2)) {
+                    ++removed;
+                }
+            }
+            io->stale_temp_removed += removed;
+            if (removed != 0) {
+                NVNVK_LOG_INFO("shader cache: removed %llu temp files left by killed sessions", static_cast<unsigned long long>(removed));
+            }
+        },
+        root_.size());
+}
+
+bool ShaderDiskCache::Flush(std::chrono::milliseconds timeout) {
+    return writer_.Flush(timeout);
+}
+
+void ShaderDiskCache::Close(std::chrono::milliseconds timeout) {
+    const bool complete = writer_.Stop(timeout);
+    if (!Enabled()) {
+        return;
+    }
+    const ShaderCacheStats s = Stats();
+    if (s.stores_dropped != 0 || !complete || s.store_failed != 0) {
+        NVNVK_LOG_WARN("shader cache: %llu records written this session, %llu dropped (writer queue full: slow disk), %llu failed, %llu "
+                       "abandoned at exit; the missing ones are translated again next time",
+                       static_cast<unsigned long long>(s.stores), static_cast<unsigned long long>(s.stores_dropped),
+                       static_cast<unsigned long long>(s.store_failed), static_cast<unsigned long long>(s.writer.abandoned));
+    }
+}
+
+ShaderCacheStats ShaderDiskCache::Stats() const {
+    ShaderCacheStats s;
+    s.hits = hits_.load();
+    s.misses = misses_.load();
+    s.corrupt = corrupt_.load();
+    s.bytes_read = bytes_read_.load();
+    s.hits_from_queue = hits_from_queue_.load();
+    s.loads = loads_.load();
+    s.load_ms_total = static_cast<double>(load_us_total_.load()) / 1000.0;
+    s.load_ms_max = static_cast<double>(load_us_max_.load()) / 1000.0;
+    s.loads_over_10ms = loads_over_10ms_.load();
+    s.stores_queued = io_->stores_queued.load();
+    s.stores = io_->stores.load();
+    s.stores_dropped = io_->stores_dropped.load();
+    s.store_failed = io_->store_failed.load();
+    s.erases = io_->erases.load();
+    s.bytes_written = io_->bytes_written.load();
+    s.stale_temp_removed = io_->stale_temp_removed.load();
+    s.writer = writer_.Stats();
+    return s;
 }
 
 } // namespace NvnVk::Shaders

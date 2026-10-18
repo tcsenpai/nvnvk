@@ -324,13 +324,16 @@ std::string ProgramBackendReport(Context& ctx) {
         return "program backend unavailable";
     }
     const ShaderManagerStats s = manager->Stats();
-    char buf[1300];
+    char buf[1800];
+    const ShaderCacheStats& c = s.cache;
     std::snprintf(buf, sizeof(buf),
                   "program backend: %llu stage requests, %llu unique blobs, %llu variants; translated %llu, disk cache hits "
                   "%llu stores %llu, failed %llu; urgent jobs %llu, prefetch jobs %llu (used list at start: %llu blobs / %llu "
                   "variants, %llu new variants this session); draw waits %llu (total %.1f ms, max %.1f ms, %llu over 10 ms; "
                   "%llu had not started, %llu already compiling); worker time translate %.0f ms, vkCreateShadersEXT %.0f ms; "
-                  "queued %llu; bind hints %llu",
+                  "queued %llu; bind hints %llu; cache writes (background thread): %llu queued, %llu written, stores_dropped %llu "
+                  "(queue full), %llu failed, %llu still queued (peak %.1f MiB), longest write %.0f ms; cache loads %llu (max %.1f ms, "
+                  "%llu over 10 ms), %llu served from the write queue; used list lines dropped %llu",
                   static_cast<unsigned long long>(s.requests), static_cast<unsigned long long>(s.blobs),
                   static_cast<unsigned long long>(s.variants), static_cast<unsigned long long>(s.translated),
                   static_cast<unsigned long long>(s.cache_hits), static_cast<unsigned long long>(s.cache_stores),
@@ -340,7 +343,13 @@ std::string ProgramBackendReport(Context& ctx) {
                   static_cast<unsigned long long>(s.draw_waits), s.draw_wait_ms, s.max_draw_wait_ms,
                   static_cast<unsigned long long>(s.draw_waits_gt10ms), static_cast<unsigned long long>(s.draw_waits_queued),
                   static_cast<unsigned long long>(s.draw_waits_working), s.translate_ms, s.create_ms,
-                  static_cast<unsigned long long>(s.queued), static_cast<unsigned long long>(s.bind_hints));
+                  static_cast<unsigned long long>(s.queued), static_cast<unsigned long long>(s.bind_hints),
+                  static_cast<unsigned long long>(c.stores_queued), static_cast<unsigned long long>(c.stores),
+                  static_cast<unsigned long long>(c.stores_dropped), static_cast<unsigned long long>(c.store_failed),
+                  static_cast<unsigned long long>(c.writer.pending_ops), static_cast<double>(c.writer.peak_pending_bytes) / 1048576.0,
+                  c.writer.max_op_ms, static_cast<unsigned long long>(c.loads), c.load_ms_max,
+                  static_cast<unsigned long long>(c.loads_over_10ms), static_cast<unsigned long long>(c.hits_from_queue),
+                  static_cast<unsigned long long>(s.used_list_dropped));
     return buf;
 }
 

@@ -168,7 +168,7 @@ std::string UsedListPath(const ShaderManagerConfig& config, const ShaderDiskCach
 
 ShaderManager::ShaderManager(ProgramDevice& dev, ShaderManagerConfig config)
     : device{dev}, config_{std::move(config)}, cache_{config_.cache_dir, dev.host.cache_key},
-      used_{UsedListPath(config_, cache_)} {
+      used_{UsedListPath(config_, cache_), cache_.Writer()} {
     stats_.used_blobs_loaded = used_.BlobCount();
     stats_.used_variants_loaded = used_.LoadedVariants();
     const u32 n = std::max<u32>(config_.worker_threads, 1);
@@ -202,6 +202,9 @@ void ShaderManager::Shutdown() {
         }
     }
     workers_.clear();
+    // Every record the workers queued goes to disk now, within a time limit: a stuck disk never hangs exit (what is left is
+    // translated again next session).
+    cache_.Close(Io::AsyncWriter::kDefaultStopTimeout);
     // Destroy the shader objects of every live entry; the entries themselves may live on in guest Program objects.
     std::vector<std::shared_ptr<StageEntry>> live;
     {
@@ -455,8 +458,11 @@ ShaderManagerStats ShaderManager::Stats() const {
         std::scoped_lock lock{mutex_};
         s.queued = urgent_.size() + prefetch_.size() + normal_.size();
     }
-    s.cache_hits = const_cast<ShaderDiskCache&>(cache_).hits.load();
-    s.cache_stores = const_cast<ShaderDiskCache&>(cache_).stores.load();
+    const ShaderCacheStats cs = cache_.Stats();
+    s.cache = cs;
+    s.cache_hits = cs.hits;
+    s.cache_stores = cs.stores;
+    s.used_list_dropped = used_.Dropped();
     return s;
 }
 

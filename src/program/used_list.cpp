@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "nvn_vk_env.h"
 #include "program/used_list.h"
 
 #include <algorithm>
@@ -12,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace NvnVk::Shaders {
@@ -64,10 +64,35 @@ bool ParseAnswers(const std::string& s, std::vector<u8>& out) {
 
 } // namespace
 
-UsedList::UsedList(std::string path) : path_{std::move(path)} {
+struct UsedList::AppendFile {
+    std::string path;
+    int fd{-1}; ///< writer thread only
+    bool tried{};
+    ~AppendFile() {
+        if (fd >= 0) {
+            ::close(fd);
+        }
+    }
+    void Append(const std::string& line) {
+        if (!tried) {
+            tried = true;
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+            fd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+        }
+        if (fd >= 0) {
+            // one O_APPEND write(2) per record: concurrent sessions interleave whole lines
+            [[maybe_unused]] const auto n = ::write(fd, line.data(), line.size());
+        }
+    }
+};
+
+UsedList::UsedList(std::string path, Io::AsyncWriter& writer) : path_{std::move(path)}, writer_{writer} {
     if (path_.empty()) {
         return;
     }
+    file_ = std::make_shared<AppendFile>();
+    file_->path = path_;
     std::ifstream f(path_);
     std::string line;
     while (std::getline(f, line)) {
@@ -91,17 +116,15 @@ UsedList::UsedList(std::string path) : path_{std::move(path)} {
     if (size > 0) {
         f.seekg(-1, std::ios::end);
         if (f.get() != '\n') { // a session died inside a line: end it so the next record starts on a fresh line
-            if (std::FILE* out = std::fopen(path_.c_str(), "ab")) {
-                std::fputc('\n', out);
-                std::fclose(out);
-            }
+            writer_.Submit([file = file_] { file->Append("\n"); }, 1);
         }
     }
 }
 
 UsedList::~UsedList() {
-    if (out_) {
-        std::fclose(out_);
+    if (file_) {
+        // the descriptor is closed by the writer thread too (after the appends still queued)
+        writer_.Submit([file = std::move(file_)] {}, 0);
     }
 }
 
@@ -128,31 +151,11 @@ bool UsedList::Add(const Hash128& blob, const std::vector<u8>& answers) {
     }
     list.push_back(answers);
     ++variants_;
-    if (!path_.empty()) {
-        static const bool reopen = [] {
-            const char* v = ::NvnVk::GetEnv("NVNVK_USEDLIST_REOPEN");
-            return v && v[0] == '1';
-        }();
-        std::error_code ec;
-        const std::string line = blob.Hex() + " " + AnswersHex(answers) + "\n";
-        if (reopen) {
-            std::filesystem::create_directories(std::filesystem::path(path_).parent_path(), ec);
-            // O_APPEND single small write per record: concurrent sessions interleave whole lines
-            if (std::FILE* f = std::fopen(path_.c_str(), "ab")) {
-                std::fwrite(line.data(), 1, line.size(), f);
-                std::fclose(f);
-            }
-        } else {
-            if (!out_) {
-                std::filesystem::create_directories(std::filesystem::path(path_).parent_path(), ec);
-                out_ = std::fopen(path_.c_str(), "ab");
-                if (out_) {
-                    std::setvbuf(out_, nullptr, _IONBF, 0); // every record is one O_APPEND write(2): whole lines even with several sessions
-                }
-            }
-            if (out_) {
-                [[maybe_unused]] const auto n = ::write(::fileno(out_), line.data(), line.size());
-            }
+    if (file_) {
+        std::string line = blob.Hex() + " " + AnswersHex(answers) + "\n";
+        const std::size_t bytes = line.size();
+        if (!writer_.Submit([file = file_, line = std::move(line)] { file->Append(line); }, bytes)) {
+            dropped_.fetch_add(1, std::memory_order_relaxed);
         }
     }
     return true;

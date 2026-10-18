@@ -423,11 +423,17 @@ SPIR-V is deliberately never stored: a hit does not need it, a miss re-translate
 
 ### 10.2 `used.list`
 
-A text file, one line per shader variant a draw or dispatch really used in an earlier session: `<32 hex digits blob hash> <answers as hex, or "-" for the default variant>`. New variants are appended once through a persistent append handle (`NVNVK_USEDLIST_REOPEN=1` restores the older open/close per append). A torn last line from a crashed session is ignored. At `SetShaders` time every blob in the list is queued at Prefetch priority, and when its default variant is ready the other known variants of that blob follow. This is why the second run of the same scenes sees almost no waits: in a measured two-run pair with a warm cache, the run without a list yet had 26 draw waits (35 ms total) and the second run with the list had 0 **[measured]**. Those were the same scenes the list had been built from, so it says nothing about scenes not seen before.
+A text file, one line per shader variant a draw or dispatch really used in an earlier session: `<32 hex digits blob hash> <answers as hex, or "-" for the default variant>`. It is read at startup; new variants are appended once, by the cache's writer thread (one `O_APPEND` write per line through a descriptor it keeps open; the draw that noted the variant only queues the line). A torn last line from a crashed session is ignored. At `SetShaders` time every blob in the list is queued at Prefetch priority, and when its default variant is ready the other known variants of that blob follow. This is why the second run of the same scenes sees almost no waits: in a measured two-run pair with a warm cache, the run without a list yet had 26 draw waits (35 ms total) and the second run with the list had 0 **[measured]**. Those were the same scenes the list had been built from, so it says nothing about scenes not seen before.
 
 ### 10.3 Seeding
 
 If the cache directory has no files and `NVNVK_CACHE_SEED` lists other cache directories (colon separated), the first one that has a subdirectory for the same host key is hard-linked (records) and copied (`used.list`) into place. A cache from a different driver or translator version has a different key and is never used. Because the key contains the driver version, a cache cannot be shipped with the program.
+
+### 10.4 Writes never block a worker or a draw
+
+Record writes (temp file, rename), removals of rejected records and `used.list` appends run on one low-priority thread per cache, `NvnCacheIO` (`src/nvn_vk_async_writer.h`); translation workers and warm-up jobs only encode the record and queue it. Records still in the queue are answered from memory by `Load` and `Contains`, so a variant stored a moment ago is never translated twice. The queue holds at most 64 MiB (`NVNVK_SHADER_STORE_QUEUE_MB`); a record that does not fit is dropped and counted (`stores_dropped` in the program backend line), and the shader is translated again in a later session. At shutdown the writer gets 2 s, then whatever is left is abandoned (the exit never waits for a stuck disk). Loads stay on the workers, read with `O_NOATIME` (with relatime the first read of a fresh record would dirty its inode, which on btrfs joins the transaction commit), and are timed (`cache loads ..., max ... ms`). At startup the writer removes the temp files (`<record>.tmp<n>.<pid>`) of sessions that were killed.
+
+Why: in 0.4.0 the workers wrote the records themselves. On a btrfs file system whose transaction commit was slow (other processes writing), every `open(O_CREAT)` of a record waited for seconds; with all six workers stuck, a draw that needed a new shader waited (10.7 s observed) while holding the submit lock, and the guest core waiting on its fence froze the picture (audio went on). A version whose shader ABI changed re-translates and stores about 2000 shaders during the first minutes of play, which made it happen on every run. `NVNVK_TEST_STORE_DELAY_MS` makes every record write sleep, and `NVNVK_ASYNC_IO=0` puts the writes back on the callers: together they reproduce the freeze.
 
 *Sources: src/program/{shader_cache.h,shader_cache.cpp,used_list.h,used_list.cpp,shader_host.cpp}*
 
@@ -480,7 +486,7 @@ These environment variables exist in the code today (each verified with `grep` i
 | `NVNVK_SHADER_SLOW_MS=<ms>` | Test hook: make every urgent or prefetch job take this much longer, to reproduce cold-cache waits on a warm cache. |
 | `NVNVK_SHADER_BIND_HINT=0` | Turn the bind-time hint off. |
 | `NVNVK_SHADER_FINISH_FIRST=0` | Write the cache record before publishing the variant. |
-| `NVNVK_USEDLIST_REOPEN=1` | Open and close `used.list` for each appended line. |
+| `NVNVK_SHADER_STORE_QUEUE_MB=<n>` | Bound of the records queued for the cache writer thread (default 64). |
 | `NVNVK_DESC_RING=sys` | Keep the descriptor ring in cached system memory instead of write-combined BAR memory (an experiment). |
 | `NVNVK_VALIDATION=1` | Create the Vulkan device with the Khronos validation layer (needs the layer installed). |
 | `NVNVK_DESC_VERIFY` | Recompute memoised descriptor sets and compare (a debug check; see [texture backing](texture-backing.md#12-audits)). |

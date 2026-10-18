@@ -8,7 +8,10 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 #include "test_framework.h"
@@ -168,8 +171,13 @@ BACKEND_TEST(ProgramInterfaceSerialisationAndDiskCache) {
             CHECK(cache.Enabled());
             S::ShaderDiskCache::Record r2;
             CHECK(!cache.Load(blob, answers, r2));
-            cache.Store(blob, answers, a, binary);
-            CHECK(cache.Load(blob, answers, r2));
+            CHECK(cache.Store(blob, answers, a, binary));
+            CHECK(cache.Contains(blob, answers)); // queued or written: either way known at once
+            CHECK(cache.Load(blob, answers, r2)); // served from the write queue or from the file
+            CHECK(r2.binary == binary);
+            CHECK(cache.Flush(std::chrono::seconds(10)));
+            CHECK(fs::exists(cache.PathFor(blob, answers)));
+            CHECK(cache.Load(blob, answers, r2)); // from the file now
             CHECK(r2.binary == binary);
             CHECK(!cache.Load(blob, {}, r2));
             S::ShaderDiskCache other{dir.string(), S::Hash128{7, 7}}; // different host key = different directory
@@ -177,9 +185,37 @@ BACKEND_TEST(ProgramInterfaceSerialisationAndDiskCache) {
             // truncated file on disk -> corrupt counted, miss
             fs::resize_file(cache.PathFor(blob, answers), 100);
             CHECK(!cache.Load(blob, answers, r2));
-            CHECK_EQ(cache.corrupt.load(), 1u);
+            CHECK_EQ(cache.Stats().corrupt, 1u);
             cache.Erase(blob, answers);
+            CHECK(cache.Flush(std::chrono::seconds(10)));
             CHECK(!fs::exists(cache.PathFor(blob, answers)));
+            const S::ShaderCacheStats st = cache.Stats();
+            CHECK_EQ(st.stores_queued, 1u);
+            CHECK_EQ(st.stores, 1u);
+            CHECK_EQ(st.stores_dropped, 0u);
+            CHECK_EQ(st.erases, 1u);
+            CHECK(st.loads >= 3u);
+            // a killed session's temp file is removed at the next start; a live session's (this process) is kept
+            const fs::path rec_dir = fs::path(cache.PathFor(blob, answers)).parent_path();
+            const fs::path stale = rec_dir / "0123-default.nvs.tmp7.999999999";
+            const fs::path live = rec_dir / ("0123-default.nvs.tmp8." + std::to_string(::getpid()));
+            std::ofstream{stale} << "x";
+            std::ofstream{live} << "x";
+            {
+                S::ShaderDiskCache again{dir.string(), host};
+                CHECK(again.Flush(std::chrono::seconds(10)));
+                CHECK_EQ(again.Stats().stale_temp_removed, 1u);
+            }
+            CHECK(!fs::exists(stale));
+            CHECK(fs::exists(live));
+        }
+        // a full write queue drops the store (counted) instead of waiting
+        {
+            S::ShaderDiskCache tiny{dir.string(), host, 64};
+            CHECK(!tiny.Store(S::Hash128{5, 5}, answers, a, binary));
+            CHECK_EQ(tiny.Stats().stores_dropped, 1u);
+            S::ShaderDiskCache::Record r3;
+            CHECK(!tiny.Load(S::Hash128{5, 5}, answers, r3));
         }
         fs::remove_all(dir);
         ::setenv("NVNVK_CACHE_DIR", "somewhere_nvn", 1);
