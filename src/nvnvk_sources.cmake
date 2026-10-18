@@ -11,6 +11,7 @@
 set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvnvk.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_async_writer.cpp
     ${NVNVK_SRC_DIR}/window_surface.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_timeline.cpp

@@ -33,6 +33,7 @@ set(NVN_TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 include(${NVNVK_SRC_DIR}/texture/texture_sources.cmake)
 set(NVN_TEST_LEAN_SOURCES
     ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_async_writer.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_builder_codec.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
@@ -91,6 +92,7 @@ endif()
 
 # ---- nvn_tests: no GPU -------------------------------------------------------------------------------------------------
 set(NVN_CPU_ONLY_TESTS
+    units/test_async_writer.cpp
     units/test_barrier_logic.cpp
     units/test_pacing.cpp
     units/test_guest_wait.cpp
