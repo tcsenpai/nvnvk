@@ -72,6 +72,16 @@ paths at a directory you own (for example under `$XDG_RUNTIME_DIR`), not at a pr
 Never commit or attach these files without reading them first: they can contain GPU and driver names, window-system environment and
 (in call traces) guest addresses.
 
+**No game or render thread writes these files itself.** Every file the library writes while a game runs goes through a background writer
+thread (`src/nvn_vk_async_writer.h`): `NvnCacheIO` (shader cache records and `used.list`, 64 MiB queue), `NvnDiagIO` (summary, report,
+telemetry, watchdog dumps, call trace, first-use, frame and pacing logs, 32 MiB) and `NvnDumpIO` (frame dumps, 1 GiB). A file system can
+stall any write-side call for seconds (on btrfs `open(O_CREAT)`, `rename`, `unlink` and the mtime update of a plain `write` wait for the
+running transaction commit); the writers absorb that. A queue that is full drops the write and counts it (`background file writers` in the
+run summary and in watchdog dumps, `stores_dropped` in the program backend line, `CSV rows dropped` in the telemetry summary). At exit each
+writer gets 2 s to finish, then it is abandoned, so a stuck disk never hangs the exit. The opt-in research recorders write from threads of
+their own: `NVNVK_TIMELINE` (one detached thread, once), `NVNVK_HITCH` and `NVNVK_WAITLOG` (buffered in memory, written by their
+sampler/flusher threads); `NVNVK_SAMPLE_PROF_OUT` is written when the report is built (statistics thread or exit).
+
 ## The switches
 
 A name in the **File** column is the first file(s) under `src` that read it. "Any value" means the variable only has to be set.
@@ -113,6 +123,8 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_SAMPLE_PROF_OUT` | unset | `nvn_vk_sampler_prof.cpp` | File the profiler histogram (with `/proc/self/maps`) is written to when the final report is built. |
 | `NVNVK_GPU_PROFILE` | unset (off) | `nvn_vk_draw.cpp` | Any value: GPU timestamps around every render pass (needs valid timestamps on the queue). |
 | `NVNVK_REPLAY_PROFILE` | unset (off) | `nvn_vk_draw.cpp` | Any value: scoped CPU timers of the replay (per command kind and draw section). |
+| `NVNVK_ASYNC_IO` | on | `nvn_vk_async_writer.cpp` | `0`: every background writer runs its writes on the calling thread instead (the behaviour before 0.4.1: shader workers, the present path and the replay thread write files themselves). A/B and reproduction switch only. |
+| `NVNVK_TEST_IO_DELAY_MS` | 0 | `nvn_vk_async_writer.cpp` | Test hook: every write of every background writer sleeps that many milliseconds first (a disk that stalls each write). |
 
 ### Watchdog
 
@@ -179,7 +191,8 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_SHADER_SLOW_MS` | 0 | `program/shader_manager.cpp` | Test hook: every urgent or prefetch translation job takes this many milliseconds longer. |
 | `NVNVK_SHADER_BIND_HINT` | on | `program/shader_manager.cpp` | `0`: do not queue the default variant at prefetch priority when a program bind is recorded. |
 | `NVNVK_SHADER_FINISH_FIRST` | on | `program/shader_manager.cpp` | `0`: store the driver binary in the disk cache before a finished shader variant is released to the draw that waits for it (default: the draw does not wait for the disk write). |
-| `NVNVK_USEDLIST_REOPEN` | off | `program/used_list.cpp` | `1`: reopen the used-variants file for every append (the old behaviour). |
+| `NVNVK_SHADER_STORE_QUEUE_MB` | 64 | `program/shader_cache.cpp` | Bound of the shader-cache records waiting for the `NvnCacheIO` writer; a store that does not fit is dropped (`stores_dropped`) and the shader is translated again next session. |
+| `NVNVK_TEST_STORE_DELAY_MS` | 0 | `program/shader_cache.cpp` | Test hook: every shader-cache record write sleeps that many milliseconds first (with `NVNVK_ASYNC_IO=0` the sleep is on the shader workers, which reproduces the 0.4.0 freeze on a slow disk). |
 
 ### Presentation and pacing
 

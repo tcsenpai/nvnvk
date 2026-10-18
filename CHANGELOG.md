@@ -8,6 +8,21 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
+## [Unreleased]
+
+### Fixed
+
+- **Freezes when the disk is slow while new shaders are cached**: shader-cache records, `used.list`, the run summary and report, the
+  telemetry CSV, watchdog dumps and every debug log file are now written by background writer threads (`NvnCacheIO`, `NvnDiagIO`,
+  `NvnDumpIO`; `src/nvn_vk_async_writer.h`) with bounded queues: a full queue drops the write and counts it (`stores_dropped`,
+  `background file writers` in the summary, `CSV rows dropped`), and at exit each writer gets 2 s. Before, the shader workers, the present
+  path and the replay thread wrote themselves; on btrfs a slow transaction commit blocked all six workers in `open(O_CREAT)`, a draw
+  waited 10.7 s for a shader while holding the submit lock, and the picture froze. Cache loads use `O_NOATIME` and are timed; records still
+  queued are served from memory; temp files of killed sessions are removed at startup. `NVNVK_ASYNC_IO=0` restores the old threading,
+  `NVNVK_TEST_STORE_DELAY_MS` / `NVNVK_TEST_IO_DELAY_MS` simulate a stalling disk, `NVNVK_SHADER_STORE_QUEUE_MB` bounds the record
+  queue. `NVNVK_USEDLIST_REOPEN` is gone. Unit tests `AsyncWriter*` (bounded queue, drops, keyed replace, flush/stop time limits with a
+  sink that blocks); the disk-cache GPU test covers queued stores, stale temp files and drops.
+
 ## [0.4.0] - 2026-10-18
 
 Pre-rendered movies of the second title (eow-nvn) play: its media library gets the platform description of its movie textures, and the
