@@ -308,6 +308,30 @@ frame rate but made 28-35 % of the idle frame intervals late; the policy and the
 against that path 0.986; gameplay against 0.3.0, standing still, n = 2 per arm: 48.3 / 46.6 vs 48.9 / 46.6 fps, CPU per frame 30.7 /
 33.2 vs 31.2 / 33.0 ms: parity **[measured]**.
 
+## 5e. Release 0.4.1: background file writers (the first title against 0.4.0)
+
+0.4.1 moves every file write (shader-cache records, `used.list`, summaries, telemetry, dumps, logs) to bounded background writer
+threads ([shader-translation.md section 10.4](shader-translation.md), [dev-switches.md](dev-switches.md)); the host (nvn-native 0.3.1)
+does the same for its logger.
+
+**First title (za-nvn 0.2.3 on 0.4.1 vs za-nvn 0.2.2 on 0.4.0), district benchmark** **[measured]**: 960x540, no presents, warm caches,
+interleaved, n = 3 per arm. Medians [range]:
+
+| Window | Metric | 0.4.0 | 0.4.1 |
+|---|---|---|---|
+| idle | fps | 60.00 [57.29..60.00] | 60.00 [60.00..60.01] |
+| idle | p99 frame | 21.2 [19.6..27.9] ms | 21.2 [21.1..21.3] ms |
+| idle | GPU / guest per frame | 6.71 / 16.66 ms | 6.67 / 16.65 ms |
+| walking | fps | 59.78 [59.23..59.79] | 59.12 [58.86..59.83] |
+| walking | p99 frame | 24.5 [24.3..26.0] ms | 23.8 [22.2..27.3] ms |
+
+**Parity** (walking windows are 24-27 s; the ranges overlap). In normal conditions nothing was dropped: 0 telemetry rows, 0 shader-cache
+stores, 0 log lines; shader-cache loads (with `O_NOATIME`) took at most 31 ms. In one of these runs a single diagnostics write took
+7.1 s on the host's btrfs file system (host pressure was not recorded for that run): the writer absorbed it, and the frame rate of that
+run is inside the range above; before 0.4.1 that write ran on the present path. Reproduction of the field freeze (empty cache,
+`NVNVK_TEST_STORE_DELAY_MS=15000`): with `NVNVK_ASYNC_IO=0` the title is never
+reached in 150 s and draws wait 15 s; with the writers the district is reached A+13.5 s after Continue as usual.
+
 ## 6. What is not verified
 
 * **The real Wayland 144 Hz display**: the pacing policies, target times, display times, VRR detection and catch-up pacing under real presents are **[unverified]**; only one real session has been recorded (section 2).

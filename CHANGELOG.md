@@ -8,7 +8,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
-## [Unreleased]
+## [0.4.1] - 2026-10-18
+
+Fixes freezes when the disk is slow while new shaders are cached (seen on a user's machine with the first title: the picture froze about
+30 s into play, every run). No thread that gates rendering or the guest writes a file any more. `kApiVersion` unchanged (0.3). Same
+performance as 0.4.0 on the first title ([docs/performance.md section 5e](docs/performance.md#5e-release-041-background-file-writers-the-first-title-against-040)).
 
 ### Fixed
 

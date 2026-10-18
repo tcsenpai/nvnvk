@@ -64,7 +64,7 @@ std::string CallContext::ReadCString(std::uint64_t addr, std::size_t max_length)
 }
 
 const char* VersionString() {
-    return "0.4.0";
+    return "0.4.1";
 }
 
 namespace {
