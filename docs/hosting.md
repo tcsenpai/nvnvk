@@ -164,7 +164,7 @@ Required: `Memory()` and `Log(level, line)` (any thread). Everything else has a 
 
 | Callback | Default | When to override |
 |---|---|---|
-| `GetWindowInfo(WindowInfo&)` | false: headless, nothing is presented | to present: type (`X11`, `Wayland`, `Windows`, `Android`), display connection, render surface (`ANativeWindow*` on Android, `VK_KHR_android_surface`; report `Android` even while the app has no surface, with a null render surface: the instance gets the right extensions, surface creation fails cleanly and is retried at the next present) |
+| `GetWindowInfo(WindowInfo&)` | false: headless, nothing is presented | to present: type (`X11`, `Wayland`, `Windows`, `Android`), display connection, render surface (`ANativeWindow*` on Android, `VK_KHR_android_surface`; report `Android` even while the app has no surface, with a null render surface: the instance gets the right extensions, surface creation fails cleanly and is retried at the next present; on Android the swapchain uses the identity pre-transform and the compositor rotates the picture to the panel) |
 | `CreateSurface(instance, get_instance_proc_addr, guest_native_window)` | creates the surface from `GetWindowInfo()` | a toolkit that owns surface creation; the library owns (destroys) the returned surface |
 | `GetWindowLayout(WindowLayout&)` | false: the image is stretched over the swapchain | letterboxing inside a larger render area |
 | `DisplayRefreshHz()` | 0: unknown, measured from FIFO back-pressure (less reliable) | when the windowing system knows it; a host that learns it asynchronously calls `NvnVk::SetDisplayRefreshHint(hz)` instead |

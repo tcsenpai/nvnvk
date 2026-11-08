@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "program/program_device.h"
+#include "program/shader_manager.h"
 #include "synthetic_programs.h"
 #include "translator_testing.h"
 
@@ -232,6 +233,54 @@ GPU_TEST(PipelineCacheBuildsAndPersistsPipelines) {
         }
         CHECK(cache.Graphics(key, stages, vi) == p);
         CHECK_EQ(cache.Stats().graphics, 3u);
+        ctx.WaitIdle();
+    }
+    fs::remove_all(dir);
+}
+
+// A variant realised from the disk cache carries the stage interface of its record (bindings, specialisation queries, masks). Without it
+// the draw path binds nothing for the stage and every texture / uniform buffer read of a stage loaded from the cache sees no data (both
+// program backends; the language-selection screen rendered black or white once its stages came from the cache).
+GPU_TEST(StageInterfaceSurvivesTheDiskCache) {
+    auto device = S::ProgramDevice::Create(ctx);
+    if (!device) {
+        SKIP("the program backend cannot run on this device (ProgramDevice::Create failed, reason in the layer log)");
+    }
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("nvnvk-stage-cache-test-" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    std::string error;
+    const auto blob = nvn_test::programs::FragmentTexturedColor(4).Blob(&error);
+    INFO(error);
+    REQUIRE(blob != nullptr);
+    S::ShaderManagerConfig config;
+    config.cache_dir = dir.string();
+    config.worker_threads = 1;
+    config.background_threads = 0;
+    config.eager = S::EagerPolicy::None;
+    config.use_used_list = false;
+    std::vector<u8> translated_iface;
+    for (int round = 0; round < 2; ++round) {
+        INFO("round " << round);
+        auto manager = std::make_shared<S::ShaderManager>(*device, config);
+        auto entry = manager->GetStage(blob);
+        S::StageVariant* v = entry->DefaultVariant();
+        manager->WaitFor(*entry, *v);
+        REQUIRE(v->Ready());
+        CHECK(v->code.Valid());
+        CHECK_EQ(v->from_cache, round == 1);
+        CHECK(!v->iface.textures.empty());
+        std::vector<u8> iface;
+        S::SerializeInterface(v->iface, iface);
+        if (round == 0) {
+            translated_iface = iface;
+            CHECK(manager->Cache().Flush(std::chrono::seconds(10)));
+        } else {
+            CHECK(iface == translated_iface);
+        }
+        manager->Shutdown();
+        entry.reset();
+        manager.reset();
         ctx.WaitIdle();
     }
     fs::remove_all(dir);

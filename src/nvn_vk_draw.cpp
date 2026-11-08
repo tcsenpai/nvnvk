@@ -1893,8 +1893,6 @@ void Executor::Draw(const CmdDraw& c) {
         dc.shader_writes = tex_writes;
         dc.rp = rp;
     }
-    SyncXfbForDraw(cmd);
-
     lap.Mark(ReplaySection::BindShaders);
     if (!e.descriptor_buffer_bound) {
         Shaders::BindDescriptorBuffer(*pdev, cmd);
@@ -2042,6 +2040,11 @@ void Executor::Draw(const CmdDraw& c) {
                 return;
             }
             if (pipeline != e.pipeline) {
+                // vkCmdBindPipeline must not be recorded while transform feedback is active (VUID-vkCmdBindPipeline-None-02323): an
+                // open capture is closed here (its byte counts go to the counters) and SyncXfbForDraw below resumes it from them
+                if (xfb_host_active_) {
+                    EndXfbHost(cmd, s_.xfb_counter.Valid() ? &s_.xfb_counter : nullptr);
+                }
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 perf.shader_binds.fetch_add(1, std::memory_order_relaxed);
                 shaders_rebound = true; // the vertex input is set again after the bind (the validation layer expects that order)
@@ -2060,6 +2063,9 @@ void Executor::Draw(const CmdDraw& c) {
         e.vertex_input_hash = dc.vi_hash;
         e.vertex_input_valid = true;
     }
+    // The transform feedback capture opens after the program is bound (pipeline backend: vkCmdBeginTransformFeedbackEXT needs the
+    // capturing pipeline bound and no pipeline may be bound while it is active).
+    SyncXfbForDraw(cmd);
     lap.Mark(ReplaySection::VertexBuffers);
     // vertex buffers
     for (u32 b = 0; b < 32; ++b) {

@@ -619,7 +619,17 @@ Window::SwapchainResult Window::CreateSwapchain() {
         ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+#if defined(__ANDROID__)
+    // Android reports the panel's rotation against its native orientation as currentTransform (ROTATE_90 on the AYN Thor in landscape).
+    // Passing it would promise pre-rotated images, but the present blit does not rotate: the picture came out turned by 90 degrees and
+    // squeezed. With the identity transform the compositor rotates (what Eden's own renderer does on Android).
+    ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                                         : caps.currentTransform;
+    NVNVK_LOG_INFO("swapchain: surface transform 0x%x, pre-transform 0x%x", static_cast<unsigned>(caps.currentTransform),
+                   static_cast<unsigned>(ci.preTransform));
+#else
     ci.preTransform = caps.currentTransform;
+#endif
     ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
                             ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                             : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;

@@ -489,6 +489,8 @@ bool ShaderManager::FromCache(StageEntry& entry, StageVariant& variant) {
         return false;
     }
     variant.code = code;
+    variant.iface = std::move(rec.iface);
+    variant.from_cache = true;
     return true;
 }
 

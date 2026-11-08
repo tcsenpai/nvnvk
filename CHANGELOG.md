@@ -53,6 +53,20 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
   has a cached non-coherent type that would have been picked first). No change on the RTX 4060: all its host-visible types are coherent
   (`vulkaninfo`).
 
+### Fixed
+
+- **Stages loaded from the shader disk cache had no interface** (regression of the pipeline-backend change above, both program backends):
+  `ShaderManager::FromCache` dropped the record's `StageInterface`, so the draw path bound no uniform buffer, texture or storage buffer
+  for such a stage. Every stage that came from the cache read no data: black (shader objects, warm cache) or white (pipelines, stages
+  stored and reloaded within the run) pictures, e.g. the first title's language-selection screen; on the AYN Thor (prefetched used-list
+  stages from the cache) every frame was black.
+  Regression test `StageInterfaceSurvivesTheDiskCache` (`nvn_gpu_tests`).
+- Pipeline backend: the transform feedback capture opens after the draw's pipeline is bound, and a pipeline change during an open capture
+  closes it first (resumed from the counters); `vkCmdBindPipeline` was recorded inside active captures (VUID-vkCmdBindPipeline-None-02323).
+- Android: swapchains are created with the identity pre-transform when the surface supports it (the compositor rotates). The surface's
+  `currentTransform` (ROTATE_90 on the AYN Thor in landscape) promised pre-rotated images that the present blit does not produce: the
+  picture was turned by 90 degrees and squeezed. Eden's own renderer does the same on Android.
+
 ## [0.4.1] - 2026-10-18
 
 Fixes freezes when the disk is slow while new shaders are cached (seen on a user's machine with the first title: the picture froze about
