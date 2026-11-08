@@ -25,7 +25,7 @@
 #include <dirent.h>
 #include <malloc.h>
 #include <dlfcn.h>
-#include <execinfo.h>
+#include "nvn_vk_backtrace.h"
 #include <fcntl.h>
 #include <link.h>
 #include <sys/prctl.h>
@@ -179,7 +179,7 @@ struct BlockSlot {
 std::array<BlockSlot, kBlockSlots> g_block_slots;
 
 int GetTid() {
-    static thread_local const int tid = static_cast<int>(::syscall(SYS_gettid));
+    static thread_local const int tid = static_cast<int>(::gettid());
     return tid;
 }
 
@@ -272,7 +272,7 @@ void StackHandler(int, siginfo_t*, void*) {
     const int tid = GetTid();
     for (StackSlot& s : g_stack_slots) {
         if (s.tid.load(std::memory_order_relaxed) == tid && s.state.load(std::memory_order_acquire) == 1) {
-            s.depth = ::backtrace(s.frames, kMaxFrames);
+            s.depth = ::NvnVk::CaptureStack(s.frames, kMaxFrames);
             s.state.store(2, std::memory_order_release);
             break;
         }
@@ -285,7 +285,7 @@ bool InstallStackHandler() {
     static bool ok = false;
     std::call_once(once, [] {
         void* warm[4];
-        (void)::backtrace(warm, 4); // loads libgcc_s now: the handler must not dlopen
+        (void)::NvnVk::CaptureStack(warm, 4); // loads the unwinder (libgcc_s on glibc) now: the handler must not dlopen
         struct sigaction sa{};
         sa.sa_sigaction = &StackHandler;
         sigemptyset(&sa.sa_mask);

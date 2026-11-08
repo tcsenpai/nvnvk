@@ -854,6 +854,10 @@ GPU_TEST(ExecutorNotImplemented) {
     Env e;
     CHECK(e.Init(BaseConfig()));
     if (!e.ready) return;
+    // the loud-failing default back ends: another test of this process (random order) may have left the real ones installed
+    // (ExecutorNvRmSurfaceInterop uses UseDefaultBackends, and the Runtime keeps its back end pointers across contexts)
+    NvnVk::SetProgramBackend(nullptr);
+    NvnVk::SetTextureBacking(nullptr);
     const NvnVk::u64 before = NvnVk::NotImplementedCount();
     Rec r(e);
     // draws / dispatch / transform feedback are implemented (draw path, nvn_vk_xfb.cpp); DrawTexture still fails loudly

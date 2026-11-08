@@ -9,7 +9,7 @@ How to build the library on its own, how to run its tests, how to use it as a su
 procedures (updating the vendored shader recompiler, regenerating generated files). Claims are labelled **[code]** (read from the CMake
 files) or **[measured]** (run on the machine named in the text).
 
-Contents: [1. Requirements](#1-requirements) · [2. Standalone build](#2-standalone-build) · [3. CMake options](#3-cmake-options) ·
+Contents: [1. Requirements](#1-requirements) · [2. Standalone build](#2-standalone-build) · [2a. Cross build for Android](#2a-cross-build-for-android-arm64) · [3. CMake options](#3-cmake-options) ·
 [4. Offline builds and the dependency cache](#4-offline-builds-and-the-dependency-cache) · [5. Running the tests and benchmarks](#5-running-the-tests-and-benchmarks) ·
 [6. Using nvnvk as a subdirectory](#6-using-nvnvk-as-a-subdirectory) · [7. Updating the vendored recompiler](#7-updating-the-vendored-recompiler) ·
 [8. Regenerating generated files](#8-regenerating-generated-files) · [9. Maintainer tools](#9-maintainer-tools)
@@ -18,11 +18,11 @@ Contents: [1. Requirements](#1-requirements) · [2. Standalone build](#2-standal
 
 | Need | Version | Notes |
 |---|---|---|
-| Operating system | Linux x86-64 | the write tracker uses `mprotect` and `SIGSEGV`, the watchdog reads `/proc` |
-| C++ compiler | C++20 | verified only with **GCC 16.2.1**; other compilers and versions are untested |
+| Operating system | Linux x86-64; Android arm64 as a cross build ([section 2a](#2a-cross-build-for-android-arm64)) | the write tracker uses `mprotect` and `SIGSEGV`, the watchdog reads `/proc` |
+| C++ compiler | C++20 | verified only with **GCC 16.2.1** (host) and the clang of **NDK r28c** (Android cross build); other compilers and versions are untested |
 | CMake | 3.28 or newer for the standalone (fetching) build | `CMakeLists.txt` itself declares 3.22 as the minimum and stops with a message when `NVNVK_FETCH_DEPS=ON` and CMake is older than 3.28 |
 | Boost | headers only, 1.81 or newer (`container`, `intrusive`, `unordered`) | a system package; needed by the vendored shader recompiler |
-| Vulkan loader | `libvulkan` and its development files | linked dynamically |
+| Vulkan loader | `libvulkan` at run time | not linked: opened with `dlopen` when the host passes no `Config::vulkan_get_instance_proc_addr` (`src/nvn_vk_dispatch.h`) |
 | Vulkan platform headers | X11 and Wayland | for the window-system integration (`src/window_surface.cpp`) |
 | Python 3 | any recent 3 | only for the generators in `tools/`; a normal build does not need it |
 | Ninja | optional | the commands below use it, `-G "Unix Makefiles"` works as well |
@@ -49,6 +49,44 @@ This builds the static library `nvnvk` (alias `nvnvk::nvnvk`), `nvnvk_diag` (the
 (`nvnvk_shader_recompiler`) and the two test executables. A host links `nvnvk::nvnvk`; see [hosting.md](hosting.md) for what the host must
 provide. The default provider of a standalone build is `vendored` **[code]**: Eden's recompiler is compiled from
 `third_party/eden-shader-recompiler/` and nothing has to be installed besides the system packages of section 1.
+
+## 2a. Cross build for Android (arm64)
+
+The library and both test executables cross-build with the Android NDK **[measured: NDK r28c 28.2.13676358 and r27c 27.2.12479018, API 33,
+on Fedora 44]**; Eden's Android app uses r28 (`src/android/app/build.gradle.kts`, `ndkVersion`). Neither NDK's libc++ has
+`std::atomic_ref`: the code uses `NvnVk::AtomicRef` (`src/nvn_vk_atomic_ref.h`), which falls back to the `__atomic` builtins there. libc++
+also changes the size of one recompiler structure, which the canary knows ([section 7](#7-updating-the-vendored-recompiler)).
+
+```sh
+NDK=$HOME/Android/Sdk/ndk/28.2.13676358
+cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 \
+      -DBoost_DIR=<dir with a BoostConfig.cmake for headers only, see below>
+cmake --build build-android -j6
+```
+
+- **Vulkan:** nothing is linked. The library loads every command through the `vkGetInstanceProcAddr` the host passes in
+  `Config::vulkan_get_instance_proc_addr` (nvn-native's Android frontend passes the one of the driver it loaded with libadrenotools, so a
+  custom Turnip is used), or through the platform loader `libvulkan.so` opened at run time. Test binaries run on a device use the latter,
+  i.e. the **system driver**.
+- **Boost** (headers only, for the vendored recompiler): the NDK has none, and pointing CMake at the host's `/usr/include` would mix the
+  host's C library headers into the sysroot. Give it a directory that holds only `include/boost` (a symlink to the host's
+  `/usr/include/boost` works: the headers are portable) and a `BoostConfig.cmake` that defines `Boost::headers` as an `INTERFACE IMPORTED`
+  target with that include directory (plus a `BoostConfigVersion.cmake` reporting the version, >= 1.81).
+- **What differs on arm64 [code]:** the block-linear 16-byte kernel (`CpuConvertOptions::Impl::Sse2`) is built with NEON, the AVX2 kernel
+  is not built (`CpuHasAvx2()` is false), no x86 header is included; stacks are captured with `backtrace(3)` from Bionic (API >= 33) or
+  `<unwind.h>` below that; the background writers skip `ioprio_set`; the window is `WindowInfo::Type::Android` (`VK_KHR_android_surface`).
+- **Running the tests on a device:** the executables link libc++ statically (the NDK default), so they run from `/data/local/tmp` without
+  other files. The test data are found through environment variables that override the compiled-in source-tree paths:
+
+```sh
+adb shell mkdir -p /data/local/tmp/nvnvk-tests
+adb push build-android/tests/nvn_tests build-android/tests/nvn_gpu_tests /data/local/tmp/nvnvk-tests/
+adb push tests/data /data/local/tmp/nvnvk-tests/data
+adb push src/nvn_vk_register.inc /data/local/tmp/nvnvk-tests/src/nvn_vk_register.inc     # only for the glue GPU test
+adb shell 'cd /data/local/tmp/nvnvk-tests && NVN_TEST_DATA_DIR=$PWD/data ./nvn_tests'
+adb shell 'cd /data/local/tmp/nvnvk-tests && NVN_TEST_DATA_DIR=$PWD/data NVN_VK_SRC_DIR=$PWD/src ./nvn_gpu_tests'
+```
 
 ## 3. CMake options
 
@@ -136,7 +174,7 @@ target_link_libraries(my_host PRIVATE nvnvk::nvnvk)
 What the parent has to provide, with `NVNVK_FETCH_DEPS=OFF` (the default as a subdirectory) **[code]**:
 
 - the targets `Vulkan::Headers` (or a CMake that finds Vulkan), `GPUOpen::VulkanMemoryAllocator` (or the `VulkanMemoryAllocator` CMake package),
-  `fmt::fmt`, Threads, and the Vulkan loader library; Catch2 3 only when the parent builds the tests;
+  `fmt::fmt`, Threads; Catch2 3 only when the parent builds the tests (the Vulkan loader is not linked: section 1);
 - with provider `host`: a target named by `NVNVK_RECOMPILER_TARGET` (default `shader_recompiler`) that builds **Eden's** (or yuzu's)
   `src/shader_recompiler`, defined by the end of the configure step (CMake checks it then). The library compiles against that target's
   headers, so the recompiler's layout must match the canary of section 7. nvn-native does exactly this;
@@ -165,7 +203,8 @@ stood in for by `src/compat/shim/common/`, replaces the directory contents, rewr
 
 The canary is the CMake target `nvnvk_recompiler_canary`: it compiles only `src/program/shader_translator_adapter.cpp`, whose `static_assert`s
 pin `sizeof` and the member count of three recompiler structures (current values: `Shader::Profile` 104 bytes / 72 members,
-`Shader::HostTranslateInfo` 56 / 19, `Shader::RuntimeInfo` 5328 / 18). The procedure after a sync:
+`Shader::HostTranslateInfo` 56 / 19, `Shader::RuntimeInfo` 5328 / 18 with libstdc++ and 5304 / 18 with libc++, the Android NDK's: the
+standard containers inside it differ in size). The procedure after a sync:
 
 1. If the script reports a missing `common/` header, add it to `COMMON_FILES` in the script (verbatim copy) or write a shim in
    `src/compat/shim/common/` (ours), then re-run.

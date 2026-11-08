@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "nvn_vk_backtrace.h"
 #include "nvn_vk_env.h"
 #include "nvn_vk_sampler_prof.h"
 
 #include <atomic>
-#include <execinfo.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -29,15 +29,27 @@ std::uint64_t* g_samples = nullptr; ///< kMaxSamples * kDepth
 std::atomic<std::size_t> g_count{0};
 std::atomic<bool> g_started{false};
 
+/// The interrupted instruction of the signal context.
+std::uint64_t InterruptedPc(const ucontext_t* uc) {
+#if defined(__x86_64__)
+    return static_cast<std::uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
+#elif defined(__aarch64__)
+    return static_cast<std::uint64_t>(uc->uc_mcontext.pc);
+#else
+    (void)uc;
+    return 0;
+#endif
+}
+
 void Handler(int, siginfo_t*, void* ucv) {
     const auto* uc = static_cast<const ucontext_t*>(ucv);
     const std::size_t i = g_count.fetch_add(1, std::memory_order_relaxed);
     if (i < kMaxSamples) {
         std::uint64_t* out = g_samples + i * kDepth;
         void* frames[kDepth];
-        // backtrace() unwinds from the handler: frames[0..1] are the handler / signal trampoline; the interrupted pc is in the context
-        const int n = backtrace(frames, kDepth);
-        out[0] = static_cast<std::uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
+        // CaptureStack unwinds from the handler: frames[0..1] are the handler / signal trampoline; the interrupted pc is in the context
+        const int n = ::NvnVk::CaptureStack(frames, kDepth);
+        out[0] = InterruptedPc(uc);
         int w = 1;
         bool past_trampoline = false;
         for (int k = 0; k < n && w < kDepth; ++k) {
@@ -71,7 +83,7 @@ void StartThisThread() {
     if (g_started.compare_exchange_strong(expected, true)) {
         g_samples = static_cast<std::uint64_t*>(std::calloc(kMaxSamples * kDepth, sizeof(std::uint64_t)));
         void* warm[2];
-        backtrace(warm, 2); // loads libgcc_s outside the signal handler
+        ::NvnVk::CaptureStack(warm, 2); // loads the unwinder (libgcc_s on glibc) outside the signal handler
         struct sigaction sa{};
         sa.sa_sigaction = Handler;
         sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -85,7 +97,7 @@ void StartThisThread() {
     sigevent sev{};
     sev.sigev_notify = SIGEV_THREAD_ID;
     sev.sigev_signo = SIGPROF;
-    sev._sigev_un._tid = static_cast<pid_t>(syscall(SYS_gettid));
+    sev._sigev_un._tid = static_cast<pid_t>(::gettid());
     timer_t timer{};
     if (timer_create(cid, &sev, &timer) != 0) {
         return;

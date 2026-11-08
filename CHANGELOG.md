@@ -8,6 +8,44 @@ SPDX-License-Identifier: GPL-3.0-or-later
 All notable changes are recorded here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project
 is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kApiVersion`) and the developer switches can change in any release.
 
+## [Unreleased]
+
+### Added
+
+- **Pipeline program backend** for devices without `VK_EXT_shader_object` (Adreno with Turnip or the Qualcomm driver): keyed graphics
+  pipelines with graphics pipeline libraries + fast link when available, monolithic pipelines otherwise, one compute pipeline per
+  program, a `VkPipelineCache` persisted under the cache dir (written every 30 s while new pipelines appear and at shutdown).
+  Chosen automatically when shader objects are missing; `NVNVK_PIPELINE_BACKEND=1/0` forces / forbids it, `NVNVK_PIPELINE_GPL`,
+  `NVNVK_PIPELINE_DYNAMIC`, `NVNVK_PIPELINE_CACHE` tune it ([docs/nvn-layer.md](docs/nvn-layer.md) §6.5). The shader-object path stays
+  the default where it exists.
+- **32-bit depth/stencil conversion kernel** (`texture/shaders/depth_convert_u32.comp`) for devices without `shaderInt64` or 8-bit
+  storage access; bit-exact with the 64-bit one. `NVNVK_DEPTH_CONVERT_U32=1` forces it.
+- A one-time warning when a bound storage buffer is larger than `maxStorageBufferRange` (128 MiB on Adreno).
+- **Android (arm64) builds.** The library and both test executables cross-build with the NDK (r27 and r28, API 33; [docs/building.md](docs/building.md#2a-cross-build-for-android-arm64)).
+  `NvnVk::AtomicRef` (`src/nvn_vk_atomic_ref.h`) stands in for `std::atomic_ref`, which the NDK's libc++ lacks; the recompiler canary
+  knows the libc++ size of `Shader::RuntimeInfo`.
+  The 16-byte block-linear kernel (`CpuConvertOptions::Impl::Sse2`) uses NEON on arm64 and plain 16-byte copies elsewhere (same output);
+  the AVX2 kernel is compiled on x86 only and `CpuHasAvx2()` is false elsewhere. The watchdog and the sampling profiler capture stacks
+  through `backtrace(3)` (glibc, Bionic API >= 33) or `<unwind.h>` (older Bionic, `src/nvn_vk_backtrace.h`); the profiler reads the
+  interrupted pc on arm64. Background writers lower only their CPU priority on Android (no raw `ioprio_set`).
+- **Android window:** `WindowInfo::Type::Android` (`render_surface` = `ANativeWindow*`), surfaces through `VK_KHR_android_surface`. A null
+  window fails surface creation cleanly (the app is in the background) and is retried at the next present.
+- Tests: `NVN_TEST_DATA_DIR` and `NVN_VK_SRC_DIR` can be overridden by environment variables of the same names (binaries run on a
+  device). Without `VK_EXT_external_memory_host` the GPU test pools (`tt::HostMem`) are host-visible coherent buffers, and the two import
+  probes of the write tracker are skipped.
+
+### Changed
+
+- **The Vulkan loader is no longer linked.** Every command goes through the library's own table (`src/nvn_vk_dispatch.h`, list generated
+  by `tools/gen_vk_dispatch.py`, compiled with `VK_NO_PROTOTYPES`), loaded from `Config::vulkan_get_instance_proc_addr` (new: the host's
+  driver, e.g. a Turnip build loaded through adrenotools on Android) or from `libvulkan` opened at run time.
+- The five diagnostics switches (`NVNVK_HITCH`, `NVNVK_HITCH_MS`, `NVNVK_WAITLOG`, `NVNVK_WAITLOG_MAX_MB`, `NVNVK_PCSAMPLE`) are read
+  through `GetEnv` like every other switch; `nvn_vk_env.cpp` moved from `nvnvk` into the std-only `nvnvk_diag` target. They are still read
+  at static initialisation ([dev-switches.md](docs/dev-switches.md#how-the-library-reads-them)).
+- `Tex::DeviceBuffer::Create(host_visible = true)` requires a `HOST_COHERENT` memory type (callers write without flushing; Adreno also
+  has a cached non-coherent type that would have been picked first). No change on the RTX 4060: all its host-visible types are coherent
+  (`vulkaninfo`).
+
 ## [0.4.1] - 2026-10-18
 
 Fixes freezes when the disk is slow while new shaders are cached (seen on a user's machine with the first title: the picture froze about

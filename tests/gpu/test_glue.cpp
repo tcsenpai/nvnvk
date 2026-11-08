@@ -6,6 +6,7 @@
 // readback through NvnDispatcher::Dispatch only, exactly the way the hook layer calls it.
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -69,7 +70,9 @@ BACKEND_TEST(GlueRegistrationCoversEveryApiName) {
     RegisterAll();
     // Every generated registration names a real NVN function; every API name except the hook-layer ones is registered.
     {
-        std::ifstream f(std::string(NVN_VK_SRC_DIR) + "/nvn_vk_register.inc");
+        // the source tree's src/, or $NVN_VK_SRC_DIR at run time (a test binary run on another machine, e.g. pushed to a device)
+        const char* src_env = std::getenv("NVN_VK_SRC_DIR");
+        std::ifstream f(std::string(src_env && *src_env ? src_env : NVN_VK_SRC_DIR) + "/nvn_vk_register.inc");
         std::stringstream ss;
         ss << f.rdbuf();
         const std::string text = ss.str();

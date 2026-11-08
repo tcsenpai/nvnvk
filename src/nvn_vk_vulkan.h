@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Vulkan includes for the NVN backend. The backend links the Vulkan loader directly and resolves the few
-// extension entry points it needs through vkGetDeviceProcAddr into Context::fns.
+// Vulkan includes for the NVN backend. The library does not link the Vulkan loader: every command it calls is a pointer of
+// nvn_vk_dispatch.h (namespace NvnVk), loaded from the host's vkGetInstanceProcAddr. The library is compiled with
+// VK_NO_PROTOTYPES, so a call to a command missing from the dispatch list fails to compile (regenerate the list with
+// tools/gen_vk_dispatch.py). Extension entry points that need a check before use are also kept per device in Context::fns.
 
 #pragma once
 
 #include <vulkan/vulkan.h>
+
+#include "nvn_vk_dispatch.h"
 
 #include "nvn_vk_log.h"
 

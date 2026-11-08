@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include <vulkan/vulkan_core.h>
+
 namespace NvnVk {
 
 /// Plain data, copied by Initialize(). The ~100 developer switches (NVNVK_* environment variables, listed in
@@ -31,6 +33,11 @@ struct Config {
     /// "NintendoSDK_NVN-16_2_0"). Empty: unknown. Decides where builder state lives (side tables vs inside the guest builder,
     /// docs/nvn-layer.md "builder state"); NVNVK_BUILDER_STATE overrides.
     std::string nvn_sdk_version;
+    /// The Vulkan entry point the library loads every command through. Null (the default) = the platform loader
+    /// (libvulkan.so.1 / libvulkan.so / vulkan-1.dll), opened at run time. A host that loaded its own driver (Android:
+    /// a Turnip build through adrenotools) passes that driver's vkGetInstanceProcAddr so that the library uses the same
+    /// driver. One driver per process.
+    PFN_vkGetInstanceProcAddr vulkan_get_instance_proc_addr = nullptr;
 };
 
 } // namespace NvnVk

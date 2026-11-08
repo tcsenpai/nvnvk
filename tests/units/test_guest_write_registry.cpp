@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "nvn_vk_atomic_ref.h"
 #include "test_framework.h"
 #include "texture/guest_write_registry.h"
 #include "texture/write_tracker.h"
@@ -31,8 +32,8 @@ namespace {
 constexpr u64 kPage = 4096;
 constexpr u64 kGuestBase = 0x10'0000'0000ull;
 
-inline void Store(u8* p, u64 v) { std::atomic_ref<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
-inline u64 Load(const u8* p) { return std::atomic_ref<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(); }
+inline void Store(u8* p, u64 v) { ::NvnVk::AtomicRef<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
+inline u64 Load(const u8* p) { return ::NvnVk::AtomicRef<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(); }
 
 /// memfd mapped twice: `arena` is tracked, `backing` is what the emulator's HLE writes through.
 struct DoubleMap {

@@ -101,12 +101,13 @@ ctest --test-dir build -L cpu            # no GPU needed
 ctest --test-dir build -L gpu            # needs a Vulkan 1.3 device; skips cleanly (exit 77) without one
 ```
 
-**Requirements:** Linux x86-64; a C++20 compiler (verified only with GCC 16.2.1); CMake 3.28 or newer; Boost headers 1.81 or newer
-(`container`, `intrusive`, `unordered`; system package); the Vulkan loader (libvulkan) and the Vulkan platform headers for X11 and Wayland;
-Python 3 only for the generators; Ninja and SPIR-V Tools (`spirv-val`) are optional. At run time the layer needs Vulkan 1.3 with
-`dynamicRendering`, `synchronization2`, `maintenance4`, `timelineSemaphore` and `bufferDeviceAddress`, and for shaders `VK_EXT_shader_object`,
-`VK_EXT_descriptor_buffer`, `VK_EXT_vertex_input_dynamic_state` and `VK_EXT_extended_dynamic_state3`
-([docs/nvn-layer.md](docs/nvn-layer.md#6-vulkan-requirements)).
+**Requirements:** Linux x86-64 (Android arm64 builds, see [docs/building.md](docs/building.md)); a C++20 compiler (verified only with GCC
+16.2.1 on the desktop); CMake 3.28 or newer; Boost headers 1.81 or newer (`container`, `intrusive`, `unordered`; system package); the Vulkan
+headers and, at run time, a Vulkan loader or driver (the library opens `libvulkan` itself or uses the host's `vkGetInstanceProcAddr`); the
+Vulkan platform headers for X11 and Wayland; Python 3 only for the generators; Ninja and SPIR-V Tools (`spirv-val`) are optional. At run
+time the layer needs Vulkan 1.3 with `dynamicRendering`, `synchronization2`, `maintenance4`, `timelineSemaphore` and `bufferDeviceAddress`,
+and for shaders `VK_EXT_descriptor_buffer` plus either `VK_EXT_shader_object` with `VK_EXT_vertex_input_dynamic_state` and
+`VK_EXT_extended_dynamic_state3`, or the pipeline backend ([docs/nvn-layer.md](docs/nvn-layer.md#6-vulkan-requirements)).
 
 The first configure downloads Vulkan-Headers v1.4.345, SPIRV-Headers vulkan-sdk-1.4.341.0, sirit v1.0.5, fmt 12.1.0, VulkanMemoryAllocator
 v3.3.0 and Catch2 v3.13.0 as tag archives, each pinned by version **and** SHA-512 (no git submodules). **Offline:** set `NVNVK_DEPS_DIR` (CMake

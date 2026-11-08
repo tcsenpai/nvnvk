@@ -21,6 +21,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "nvn_vk_env.h"
 #include "nvnvk/diag/crit_trace.h"
 
 namespace NvnVk::Crit {
@@ -28,7 +29,7 @@ namespace NvnVk::Crit {
 namespace {
 
 bool EnvSet(const char* name) {
-    const char* v = std::getenv(name);
+    const char* v = ::NvnVk::GetEnv(name);
     return v && *v;
 }
 
@@ -93,7 +94,7 @@ thread_local u32 t_tid = 0;
 thread_local u32 t_core = 0xff;
 
 u32 HostTid() {
-    return static_cast<u32>(::syscall(SYS_gettid));
+    return static_cast<u32>(::gettid());
 }
 
 Ring* NewRing() {
@@ -287,13 +288,14 @@ struct Init {
             return;
         }
         State& s = S();
-        s.file = std::fopen(std::getenv("NVNVK_WAITLOG"), "wb");
+        const char* path = ::NvnVk::GetEnv("NVNVK_WAITLOG");
+        s.file = std::fopen(path, "wb");
         if (!s.file) {
-            std::fprintf(stderr, "NVNVK_WAITLOG: cannot open %s\n", std::getenv("NVNVK_WAITLOG"));
+            std::fprintf(stderr, "NVNVK_WAITLOG: cannot open %s\n", path);
             return;
         }
         if (EnvSet("NVNVK_WAITLOG_MAX_MB")) {
-            s.max_bytes = static_cast<u64>(std::atof(std::getenv("NVNVK_WAITLOG_MAX_MB"))) << 20;
+            s.max_bytes = static_cast<u64>(std::atof(::NvnVk::GetEnv("NVNVK_WAITLOG_MAX_MB"))) << 20;
         }
         timespec rt{};
         ::clock_gettime(CLOCK_REALTIME, &rt);
@@ -305,7 +307,7 @@ struct Init {
         g_enabled = true;
         s.flusher = std::thread(FlusherLoop);
         if (EnvSet("NVNVK_PCSAMPLE")) {
-            s.sample_hz = std::atof(std::getenv("NVNVK_PCSAMPLE"));
+            s.sample_hz = std::atof(::NvnVk::GetEnv("NVNVK_PCSAMPLE"));
             if (s.sample_hz >= 1.0) {
                 g_sampling = true;
                 s.sampler = std::thread(SamplerLoop);

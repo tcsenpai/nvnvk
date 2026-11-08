@@ -14,14 +14,9 @@
 # Every test case is registered separately with ctest (catch_discover_tests): one process per case, so the mprotect-based
 # write-tracker tests cannot interfere with each other. Labels are regular expressions for ctest -L: the CPU tests carry "nvn-cpu", the
 # GPU ones "nvn-gpu", so `ctest -L nvn` runs everything, `ctest -L cpu` the quick set, `ctest -L gpu` the device tests.
-
-if (NOT Vulkan_LIBRARY)
-    find_package(Vulkan)
-endif()
-if (NOT Vulkan_LIBRARY)
-    message(WARNING "nvn tests: the Vulkan loader (libvulkan) was not found: nvn_tests and nvn_gpu_tests are not built")
-    return()
-endif()
+#
+# The source-tree paths compiled in (NVN_TEST_DATA_DIR = tests/data, NVN_VK_SRC_DIR = src) can be overridden at run time with the
+# environment variables of the same names, for binaries run on another machine (cross builds pushed to a device, docs/building.md).
 
 set(NVNVK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(NVNVK_SRC_DIR ${NVNVK_ROOT}/src)
@@ -32,8 +27,8 @@ set(NVN_TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 # program ABI parsing. Used by both executables.
 include(${NVNVK_SRC_DIR}/texture/texture_sources.cmake)
 set(NVN_TEST_LEAN_SOURCES
-    ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_async_writer.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_dispatch.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_builder_codec.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_context.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_log.cpp
@@ -47,7 +42,9 @@ set(NVN_TEST_LEAN_SOURCES
 
 add_library(nvn_vk_testlib STATIC ${NVN_TEST_LEAN_SOURCES})
 target_include_directories(nvn_vk_testlib PUBLIC ${NVNVK_ROOT}/include ${NVNVK_SRC_DIR})
-target_link_libraries(nvn_vk_testlib PUBLIC nvnvk_diag Vulkan::Headers GPUOpen::VulkanMemoryAllocator ${Vulkan_LIBRARY} Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(nvn_vk_testlib PUBLIC nvnvk_diag Vulkan::Headers GPUOpen::VulkanMemoryAllocator Threads::Threads ${CMAKE_DL_LIBS})
+# The library and its tests call Vulkan only through nvn_vk_dispatch.h (no loader linked): VK_NO_PROTOTYPES for every test source.
+target_compile_definitions(nvn_vk_testlib PUBLIC VK_NO_PROTOTYPES)
 set_source_files_properties(${NVN_TEST_LEAN_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-conversion;-Wno-shadow")
 
 # Full backend (API layer, executor, program backend + shader recompiler): only the GPU/executor tests need it.

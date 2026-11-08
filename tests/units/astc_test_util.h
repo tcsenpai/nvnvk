@@ -15,6 +15,8 @@
 
 namespace tt {
 
+using namespace NvnVk; // Vulkan commands are NvnVk:: pointers (nvn_vk_dispatch.h)
+
 struct RgbaImage {
     VkImage image{};
     VmaAllocation alloc{};

@@ -269,28 +269,39 @@ When context creation fails, the guest sees `nvnDeviceInitialize` return false. 
 
 ### 6.2 What the shader backend needs on top (otherwise: no rendering)
 
-The program backend (SASS to SPIR-V to shader objects, see [shader-translation.md](shader-translation.md)) is created lazily at the first `nvnProgramSetShaders[Ext]` (or draw). It needs **all four** of these device extensions, with the feature bit where the extension has one that the code checks:
+The program backend (SASS to SPIR-V to shader objects or pipelines, see [shader-translation.md](shader-translation.md)) is created
+lazily at the first `nvnProgramSetShaders[Ext]` (or draw). It comes in two forms, chosen when the device is created
+(`caps.program_pipelines`, printed as `program=shader objects` or `program=pipelines (GPL|monolithic)` in the "device ready" line):
 
-| Extension | Feature bit checked |
-|---|---|
-| `VK_EXT_shader_object` | `shaderObject` |
-| `VK_EXT_descriptor_buffer` | `descriptorBuffer` |
-| `VK_EXT_vertex_input_dynamic_state` | `vertexInputDynamicState` |
-| `VK_EXT_extended_dynamic_state3` | none checked here (extension must be listed). Individual `extendedDynamicState3*` feature bits are queried only for the optional commands `AlphaToOneEnable`, `DepthClipEnable`, `TessellationDomainOrigin`; the other EDS3 commands the backend always uses (`PolygonMode`, `RasterizationSamples`, `SampleMask`, `AlphaToCoverageEnable`, `LogicOpEnable`, `DepthClampEnable`, `ColorBlendEnable`, `ColorBlendEquation`, `ColorWriteMask`) are only checked for a resolvable entry point **[inferred from the code; all four extensions are present on the tested NVIDIA driver]** |
+- **shader objects** (default whenever the device has `VK_EXT_shader_object`): every fixed-function state is dynamic, one
+  `VkShaderEXT` per stage;
+- **pipelines** (the device lacks `VK_EXT_shader_object`, as every Android driver does, or `NVNVK_PIPELINE_BACKEND=1`): see
+  [section 6.5](#65-pipeline-backend).
+
+Device extensions it needs, with the feature bit where the code checks one:
+
+| Extension | Feature bit checked | Shader objects | Pipelines |
+|---|---|---|---|
+| `VK_EXT_descriptor_buffer` | `descriptorBuffer` | required | required |
+| `VK_EXT_shader_object` | `shaderObject` | required | not used |
+| `VK_EXT_vertex_input_dynamic_state` | `vertexInputDynamicState` | required | optional: without it the vertex input description is part of the pipeline key |
+| `VK_EXT_extended_dynamic_state3` | shader objects: none checked here (extension must be listed). Individual `extendedDynamicState3*` feature bits are queried only for the optional commands `AlphaToOneEnable`, `DepthClipEnable`, `TessellationDomainOrigin`; the other EDS3 commands the backend always uses (`PolygonMode`, `RasterizationSamples`, `SampleMask`, `AlphaToCoverageEnable`, `LogicOpEnable`, `DepthClampEnable`, `ColorBlendEnable`, `ColorBlendEquation`, `ColorWriteMask`) are only checked for a resolvable entry point **[inferred from the code; all four extensions are present on the tested NVIDIA driver]**. Pipelines: every `extendedDynamicState3*` bit is checked one by one | required | optional, per state: a state without its bit is part of the pipeline key |
+| `VK_EXT_graphics_pipeline_library` + `VK_KHR_pipeline_library` | `graphicsPipelineLibrary` | not enabled | optional: without it every pipeline is monolithic |
 
 Further hard requirements of the backend (`ProgramDevice::Init`):
 
-- every function pointer it needs must resolve, otherwise Error `program backend: <function> is not available on the device` (the list covers descriptor buffers, shader objects, vertex input and the EDS3 commands above);
+- every function pointer it needs must resolve, otherwise Error `program backend: <function> is not available on the device` (the list covers descriptor buffers and, for shader objects, shader objects, vertex input and the EDS3 commands above);
 - `maxBoundDescriptorSets >= 5` (one descriptor set per graphics stage), otherwise Error `program backend: maxBoundDescriptorSets <n> < 5`;
 - creation of the universal set layout, the pipeline layout, the descriptor ring and two small scratch buffers must succeed.
 
-**If one of the four extensions is missing**, the device is still created, but the backend is not, and the log says (one error, names all four with 0/1 flags):
+**If a required extension is missing**, the device is still created, but the backend is not, and the log says one of:
 
 ```
-program backend: the device lacks VK_EXT_shader_object (0) / VK_EXT_descriptor_buffer (1) / VK_EXT_vertex_input_dynamic_state (1) / VK_EXT_extended_dynamic_state3 (1)
+program backend: the device lacks VK_EXT_descriptor_buffer (needed by both the shader-object and the pipeline backend)
+program backend: the device lacks VK_EXT_shader_object (0) / VK_EXT_vertex_input_dynamic_state (1) / VK_EXT_extended_dynamic_state3 (1) and NVNVK_PIPELINE_BACKEND=0 forbids the pipeline backend
 ```
 
-From then on `nvnProgramSetShaders` and `nvnProgramSetShadersExt` return **false** (and the draw path finds no program device). In an early test of this project, a false return from `nvnProgramSetShaders` made the game abort **[measured, earlier build]**. So the effective behaviour is: a clear error line in the log, no rendering, most likely a game abort. There is no fallback shader path (no pipelines, no emulation without shader objects).
+From then on `nvnProgramSetShaders` and `nvnProgramSetShadersExt` return **false** (and the draw path finds no program device). In an early test of this project, a false return from `nvnProgramSetShaders` made the game abort **[measured, earlier build]**. So the effective behaviour is: a clear error line in the log, no rendering, most likely a game abort. A device without descriptor buffers has no fallback yet (classic descriptor sets are a later plan item, `docs/android/ayn-thor-plan.md` D2b in the game repository).
 
 ### 6.3 Optional extensions and features (what happens without them)
 
@@ -303,8 +314,8 @@ Enabled whenever the device lists them (and the feature bit named, where there i
 | `VK_EXT_custom_border_color` | listed **and** `customBorderColors` **and** `customBorderColorWithoutFormat` | sampler border colours that are not one of Vulkan's three standard colours | the border colour is approximated by the nearest standard colour (transparent black, opaque black or opaque white); one error `sampler border colour is not one of the 3 standard colours and VK_EXT_custom_border_color is unavailable: approximated by the nearest standard colour` |
 | `VK_EXT_conditional_rendering` | listed **and** `conditionalRendering` | `nvnCommandBufferSetRenderEnableConditional` (occlusion culling from counters) | the call is reported as not implemented (`VK_EXT_conditional_rendering is unavailable`). What the draws do next was not verified **[unverified]**. Pools lack the conditional-rendering usage bit. |
 | `VK_KHR_workgroup_memory_explicit_layout` | listed **and** `workgroupMemoryExplicitLayout` | compute shaders that declare shared memory with explicit layout; also its 8-bit and 16-bit access bits | the translator profile says unsupported; compute shaders that need it may fail to translate **[unverified]** |
-| `VK_EXT_extended_dynamic_state2` | listed | `vkCmdSetLogicOpEXT`, `vkCmdSetPatchControlPointsEXT` | **not checked individually.** The backend resolves these two entry points unconditionally and calls them when the pointer is non-null. A device with shader objects but without EDS2 would be used illegally **[inferred risk; no such device known]**. |
-| `VK_EXT_depth_clip_enable` | listed | `vkCmdSetDepthClipEnableEXT` (needs `extendedDynamicState3DepthClipEnable`) | the depth-clip state is simply not set |
+| `VK_EXT_extended_dynamic_state2` | listed | `vkCmdSetLogicOpEXT`, `vkCmdSetPatchControlPointsEXT` | shader objects: **not checked individually.** The backend resolves these two entry points unconditionally and calls them when the pointer is non-null. A device with shader objects but without EDS2 would be used illegally **[inferred risk; no such device known]**. Pipelines: the logic op is dynamic only with `extendedDynamicState2LogicOp`, otherwise part of the pipeline key |
+| `VK_EXT_depth_clip_enable` | listed (`caps.depth_clip_enable` also needs `depthClipEnable`) | `vkCmdSetDepthClipEnableEXT` (needs `extendedDynamicState3DepthClipEnable`); pipelines without that bit put the depth-clip state into the key (`VkPipelineRasterizationDepthClipStateCreateInfoEXT`) | the depth-clip state is simply not set (clipping follows `depthClampEnable`) |
 | `VK_KHR_maintenance5` | listed | some 16-bit packed and `A8` formats outside Vulkan 1.4 | nothing is checked; formats are resolved by format-feature queries (`ResolveFormat`), unsupported ones fail at texture creation |
 | `VK_EXT_robustness2` | `robustBufferAccess2` (plus core `robustBufferAccess`, which it requires), unless `NVNVK_ROBUSTNESS2=0` | out-of-range buffer reads return 0 like Maxwell, so uniform buffers are bound with their exact NVN size (rounded up to 16 bytes, the robust-access alignment of the tested driver). Measured on the reference machine: GPU and CPU time per frame unchanged, district pixels within the run-to-run noise | uniform buffers are bound with the shader's declared size (reads past the NVN size see the neighbouring memory); log line `robustBufferAccess2 NOT available` |
 | `VK_EXT_present_timing`, `VK_KHR_present_id2`, `VK_KHR_calibrated_timestamps` | only when display feedback is wanted (`NVNVK_TELEMETRY`, `NVNVK_PRESENT_TIMING`, `NVNVK_PACING_TEST`, or `NVNVK_PACING=timed\|quantised`) **and** all three listed **and** the features `presentTiming`, `presentAtAbsoluteTime`, `presentId2` **and** a window system | display-time feedback and the `timed` pacing policy | warning `presentation telemetry / timing requested: the device lacks VK_EXT_present_timing / VK_KHR_present_id2 / VK_KHR_calibrated_timestamps; no display times from present timing` (plus a note if present wait is available); the pacing policy falls back, see [pacing.md](pacing.md) |
@@ -315,7 +326,7 @@ Enabled whenever the device lists them (and the feature bit named, where there i
 | `textureCompressionBC` | physical-device feature | native BC textures | **no BC fallback decoder exists** (`kBcEmulationImplemented = false`): BC textures fail at creation on a device without BC. All known GPUs have it. |
 | descriptor indexing set (`descriptorIndexing`, `runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, `shaderSampledImageArrayNonUniformIndexing`) | physical-device feature | recorded as `caps.descriptor_indexing` and printed in the "device ready" line | no code path depends on it today |
 
-The "device ready" log line prints the outcome: `device ready: <name> | ext_host=<0/1> (align <n>) shader_object=<0/1> eds3=<0/1> xfb=<0/1> border=<0/1> bindless=<0/1> astc=<0/1> bc=<0/1> | transfer queue ...`. If a bug report says nothing else, ask for that line.
+The "device ready" log line prints the outcome: `device ready: <name> | ext_host=<0/1> (align <n>) shader_object=<0/1> program=<shader objects|pipelines (GPL)|pipelines (monolithic)> eds3=<0/1> xfb=<0/1> border=<0/1> bindless=<0/1> astc=<0/1> bc=<0/1> | transfer queue ...`. If a bug report says nothing else, ask for that line.
 
 **Queues.** One graphics-plus-compute queue serves every NVN queue (NVN queues are logical and every submission is serialised). A transfer queue (a dedicated family if present, else a second queue of the graphics family when there is one) is created but **not used**: all copies go through the graphics queue because images use exclusive ownership.
 
@@ -325,6 +336,48 @@ The "device ready" log line prints the outcome: `device ready: <name> | ext_host
 - **AMD (Mesa RADV)**: the extension *names* are advertised on the tested machine's integrated GPU, but **the game was only run there once on an early build**, where the present path worked and the game did not render (black, thousands of not-implemented calls). Treat AMD as **[unverified]**.
 - **llvmpipe** (software): selectable only as a last resort (score 0), far too slow.
 - Intel and older GPUs: **[unverified]**.
+
+### 6.5 Pipeline backend
+
+Android drivers (Qualcomm's own and Mesa Turnip) have no `VK_EXT_shader_object`, so the program backend can also bind
+`VkPipeline`s (`src/program/pipeline_cache.{h,cpp}`). It is chosen automatically when the device lacks shader objects;
+`NVNVK_PIPELINE_BACKEND=1` forces it on a desktop GPU (development and A/B checks), `=0` forbids it.
+
+- **Stages** become `VkShaderModule`s instead of `VkShaderEXT`s. The disk cache stores the SPIR-V (its records live under a host
+  key of their own) and a stage's id is a hash of its SPIR-V, so a program the game destroys and creates again finds its pipelines.
+- **Descriptors are unchanged**: descriptor buffers, the universal pipeline layout, `VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT`.
+  A device without descriptor buffers is not supported yet.
+- **Pipeline key** = the five stage ids + the attachment formats (and count) + the state the device cannot set dynamically.
+  Vulkan 1.3 core dynamic state is always dynamic; each extended-dynamic-state-3 state, the EDS2 logic op and the vertex input
+  are dynamic when the device has the feature and folded into the key otherwise (`NVNVK_PIPELINE_DYNAMIC=stock` / `core`
+  imitate drivers without EDS3 / without anything beyond 1.3 on a desktop GPU). The topology class (point / line / triangle /
+  patch) is always in the key. All pipelines declare the same dynamic state list, so dynamic state survives pipeline binds.
+- **Creation**: with `VK_EXT_graphics_pipeline_library` four libraries (vertex input, pre-rasterization shaders, fragment shader,
+  fragment output), each cached under the part of the key it depends on, plus a fast link per key (no link-time optimisation);
+  without it (or `NVNVK_PIPELINE_GPL=0`) one monolithic pipeline per key. Pipelines are built on the recording thread at the
+  first draw that needs them (a hitch on first use); compute programs get one compute pipeline each.
+- **`VkPipelineCache`**: one for every creation, loaded from `<cache dir>/pipelines/<vendor>-<device>-<driver>-<pipelineCacheUUID>.bin`
+  (own header with a 128-bit checksum; a bad file is ignored) and written by the `NvnPipeIO` background thread every 30 s while
+  new pipelines appear (Android kills apps without an exit) and at shutdown. `NVNVK_PIPELINE_CACHE=0` keeps it in memory.
+- **Statistics** (end-of-run report and log): `pipeline backend: <n> graphics pipelines (linked|monolithic), <n> libraries, <n>
+  compute; ... served by the pipeline cache; creation <ms> total, max <ms>, <n> over 4 ms, <n> over 16 ms; cache file ...`.
+
+**Measured on the reference machine** (RTX 4060, `NVNVK_PIPELINE_BACKEND=1`, GPL, validation layer on, first 150 s of a boot
+from launch) **[measured, n = 1 each]**: cold (empty caches) 53 graphics pipelines, 91 libraries, creation 1027 ms in total,
+longest 76.8 ms, 51 creations over 4 ms and 21 over 16 ms; warm (pipeline cache file of 2.7 MB loaded) 53 pipelines, 88
+libraries, 73 to 76 creations served by the cache, 10.9 to 76.9 ms in total, longest 0.7 to 39.8 ms, at most 3 over 4 ms.
+Validation: 0 errors; 10 warnings (`vkCmdDraw(): Inside the fragment shader, it writes to output Location 0 but there is no
+VkRenderingInfo::pColorAttachments[0]`, the layer's report limit), which the shader-object backend does not get because the
+layer checks shader-object draws differently.
+
+**Declared vertex inputs.** A vertex shader's SPIR-V can declare input locations the translator's interface does not list as
+loaded; a pipeline with dynamic vertex input needs an attribute for every declared one (`VUID-vkCmdDraw-Input-07939`). The pipeline
+backend reads the declared locations from the SPIR-V (`StageCode::vertex_inputs`) and binds the zero dummy attribute to the extra
+ones. The shader-object path is unchanged.
+
+**Open [measured]**: pixel equivalence with the shader-object backend is not shown. On the test rig (Xvfb, a profile without
+save data, no input) every dumped frame of both backends (`NVNVK_FRAME_DUMP`, frames 100 to 3600) is uniformly black. The images
+of the two backends are identical, but that proves nothing. Not run on an Android device yet.
 
 *Sources: src/nvn_vk_context.cpp (CreateInstance, PickPhysicalDevice, FeatureChain, CreateDevice); src/program/shader_host.cpp (MakeShaderHostInfo); src/program/program_device.cpp (Init, Load); src/nvn_vk_memory_pool.cpp; src/nvn_vk_texture.cpp; src/texture/{sampler_map,tex_format}.cpp; src/nvn_vk_draw.cpp; src/window_surface.cpp (WsiInstanceExtensions)*
 

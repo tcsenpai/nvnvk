@@ -21,7 +21,7 @@ Related pages: [architecture](architecture.md), [the NVN layer](nvn-layer.md), [
 4. [The descriptor model on the host](#4-the-descriptor-model-on-the-host)
 5. [The translator and our glue](#5-the-translator-and-our-glue)
 6. [Specialisation: variants of one shader](#6-specialisation-variants-of-one-shader)
-7. [Shader objects, not pipelines](#7-shader-objects-not-pipelines)
+7. [Shader objects, and the pipeline backend](#7-shader-objects-and-the-pipeline-backend)
 8. [First run and cold-cache stutter](#8-first-run-and-cold-cache-stutter)
 9. [The shader manager: threads, priorities, policies](#9-the-shader-manager-threads-priorities-policies)
 10. [The on-disk cache and `used.list`](#10-the-on-disk-cache-and-usedlist)
@@ -289,21 +289,23 @@ Cache and `used.list` keys are `(blob hash, answers)`.
 
 *Sources: src/program/{program_spec.h,shader_manager.cpp (`VariantFor`),translator.cpp (`AnswerFor`)}*
 
-## 7. Shader objects, not pipelines
+## 7. Shader objects, and the pipeline backend
 
-NVN programs are bound separately from render state, and a game can bind thousands of combinations. With classic Vulkan pipelines every combination of shaders and fixed-function state is its own compile. We instead use **`VK_EXT_shader_object`**:
+NVN programs are bound separately from render state, and a game can bind thousands of combinations. With classic Vulkan pipelines every combination of shaders and fixed-function state is its own compile. Where the device has it we instead use **`VK_EXT_shader_object`**:
 
 * One `VkShaderEXT` per *stage* (unlinked), created with the universal set-layout array, `nextStage` hints filled in.
-* All fixed-function state is dynamic. `SetDefaultDynamicState` sets every dynamic state the extension needs to NVN defaults at the start of each command buffer, and the NVN state setters follow.
+* All fixed-function state is dynamic: the draw path (`SetupDrawState` in `nvn_vk_draw.cpp`) sets every dynamic state at the first draw of each command buffer and then only the groups that changed.
 * So the compile count follows the number of unique *stages* (about 1.0 variants per stage in practice), not the number of state combinations.
 
-The layer creates no `VkPipeline` for NVN programs, graphics or compute. (The texture module has its own small compute pipelines for de-swizzle and ASTC kernels; see [texture backing](texture-backing.md).)
+With shader objects the layer creates no `VkPipeline` for NVN programs, graphics or compute. (The texture module has its own small compute pipelines for de-swizzle and ASTC kernels; see [texture backing](texture-backing.md).)
 
 We can also read a shader object's compiled **binary** back (`vkGetShaderBinaryDataEXT`) and later recreate the object from it (`VK_SHADER_CODE_TYPE_BINARY_EXT`). That is the basis of the disk cache. A binary is only valid for the same driver, so a rejected binary (`VK_INCOMPATIBLE_SHADER_BINARY_EXT`) deletes the record and falls back to translating again.
 
-Why not skip the extension and use pipelines? On the test machine the cost of compiling a vertex+fragment pair with all state fixed was already dominated by the driver (mean 35 ms **[measured]**), and a pipeline-per-state design would multiply that by the number of distinct render states. We did not build or measure a pipeline-based alternative **[unverified]**, and GPUs without `VK_EXT_shader_object` are not supported.
+**Pipeline backend.** Devices without `VK_EXT_shader_object` (every Android driver; forced on a desktop with `NVNVK_PIPELINE_BACKEND=1`) use pipelines instead (`program/pipeline_cache.{h,cpp}`; requirements and switches in [nvn-layer.md, section 6.5](nvn-layer.md#65-pipeline-backend)). A stage is a `VkShaderModule` (`ProgramDevice::CreateStage`); the disk-cache record holds its SPIR-V (`ProgramDevice::StageRecord`), and the stage's id in the pipeline key is a hash of that SPIR-V. A graphics pipeline is looked up per draw by stage ids + attachment formats + the state the device cannot set dynamically; it is built at the first draw that needs it, from graphics-pipeline-library parts (fast link) when the device has `VK_EXT_graphics_pipeline_library`, otherwise as one pipeline. A compute program gets one compute pipeline. Every creation goes through one `VkPipelineCache`, persisted under `<cache dir>/pipelines/`. The descriptor model (section 4) is unchanged. The first measurements are in nvn-layer.md, section 6.5: about 1 s of pipeline creation in the first 150 s of a cold boot, 77 ms with a warm pipeline cache.
 
-*Sources: src/program/program_device.cpp (`CreateShader`, `GetShaderBinary`), shader_host.cpp*
+Why shader objects where possible? On the test machine the cost of compiling a vertex+fragment pair with all state fixed was already dominated by the driver (mean 35 ms **[measured]**), and a pipeline-per-state design multiplies that by the number of distinct render states; the pipeline backend keeps that number small by leaving as much state dynamic as the device allows.
+
+*Sources: src/program/program_device.cpp (`CreateStage`, `StageRecord`), pipeline_cache.cpp, shader_host.cpp*
 
 ## 8. First run and cold-cache stutter
 
@@ -419,7 +421,7 @@ One record is: magic `NVSC`, format version 1, host key, blob hash, the answers,
 
 NVIDIA's own driver cache is independent of ours and has a default size limit that can evict entries. Ours avoids depending on it, and also works on other vendors in principle **[unverified]**.
 
-SPIR-V is deliberately never stored: a hit does not need it, a miss re-translates in about a millisecond, and not keeping it avoids SPIR-V versioning problems.
+With shader objects SPIR-V is deliberately never stored: a hit does not need it, a miss re-translates in about a millisecond, and not keeping it avoids SPIR-V versioning problems. The pipeline backend has no driver binary to store, so its records hold the SPIR-V (under a host key of their own, which includes a marker for that backend); the driver-specific compiled code is kept by the `VkPipelineCache` file instead (section 7).
 
 ### 10.2 `used.list`
 

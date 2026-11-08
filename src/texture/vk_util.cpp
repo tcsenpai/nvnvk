@@ -16,6 +16,9 @@ bool DeviceBuffer::Create(Context& ctx, u64 size, bool host_visible, DeviceBuffe
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     if (host_visible) {
         ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+        // Callers write through `mapped` without flushing. Desktop drivers expose only coherent host-visible types, but Adreno also
+        // has a cached NON-coherent one (DEVICE_LOCAL|HOST_VISIBLE|HOST_CACHED), which VMA would otherwise pick first.
+        ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     } else {
         ai.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
         ai.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -38,6 +41,9 @@ bool DeviceBuffer::Create(Context& ctx, u64 size, bool host_visible, DeviceBuffe
 
 bool DeviceBuffer::Import(Context& ctx, void* host_ptr, u64 size, DeviceBuffer& out, VkBufferUsageFlags usage) {
     if (!ctx.fns.GetMemoryHostPointerProperties) {
+        // Zero-copy aliasing is impossible without the extension, so this cannot fall back by itself. The library's pools do not
+        // come here (MemoryPool::Init imports on its own and mirrors without the extension); the test helper tt::HostMem uses a
+        // host-visible buffer instead.
         NVNVK_LOG_ERROR("DeviceBuffer::Import: VK_EXT_external_memory_host is not available");
         return false;
     }

@@ -23,6 +23,7 @@
 #include "texture_layout.h"
 
 #include "catalog/nvn_types.h"
+#include "nvn_vk_atomic_ref.h"
 #include "nvn_vk_context.h"
 #include "nvn_vk_formats.h"
 #include "nvn_vk_guest_structs.h"
@@ -442,7 +443,7 @@ public:
     void Wait(Nvn::EventWaitMode mode, u32 value);
     [[nodiscard]] bool Satisfied(Nvn::EventWaitMode mode, u32 value) const;
 private:
-    [[nodiscard]] std::atomic_ref<u32> Counter() const;
+    [[nodiscard]] AtomicRef<u32> Counter() const;
     std::mutex mutex_;
     std::condition_variable cv_;
 };

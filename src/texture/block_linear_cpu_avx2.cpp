@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// AVX2 build of the sector kernel (only called after CpuHasAvx2()).
+// AVX2 build of the sector kernel (only called after CpuHasAvx2()). x86 only: on other architectures this translation unit is empty and
+// CpuHasAvx2() is false (block_linear_cpu.cpp), so no x86 header is reached there.
+#if defined(__x86_64__) || defined(__i386__)
 
 #include <algorithm>
 #include <array>
@@ -56,3 +58,5 @@ void Avx2Swizzle(const BlockLinearSurface& s, u8* sw, const u8* lin, const Linea
 #elif defined(__GNUC__)
 #pragma GCC pop_options
 #endif
+
+#endif // x86

@@ -7,7 +7,14 @@
 #include <array>
 #include <cstring>
 
+// The 16-byte sector kernel ("Sse2" in CpuConvertOptions::Impl): SSE2 on x86, NEON on arm64, plain 16-byte memcpy elsewhere. All three
+// move the same bytes to the same places (the kernel in block_linear_kernel.inc decides the addresses), so the output is identical.
+#if defined(__x86_64__) || defined(__i386__)
+#define NVNVK_BL_X86 1
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include "nvn_vk_log.h"
 #include "texture/thread_pool.h"
@@ -16,6 +23,7 @@ namespace NvnVk::Tex {
 
 namespace Sse2Impl {
 #define BL_KERNEL_NS Sse2Kernel
+#if defined(NVNVK_BL_X86)
 #define BL_COPY_PAIR_TO_LINEAR(sw, r0, r1)                                                            \
     do {                                                                                              \
         _mm_storeu_si128(reinterpret_cast<__m128i*>(r0), _mm_loadu_si128(reinterpret_cast<const __m128i*>(sw)));      \
@@ -26,6 +34,29 @@ namespace Sse2Impl {
         _mm_storeu_si128(reinterpret_cast<__m128i*>(sw), _mm_loadu_si128(reinterpret_cast<const __m128i*>(r0)));      \
         _mm_storeu_si128(reinterpret_cast<__m128i*>((sw) + 16), _mm_loadu_si128(reinterpret_cast<const __m128i*>(r1))); \
     } while (0)
+#elif defined(__aarch64__)
+#define BL_COPY_PAIR_TO_LINEAR(sw, r0, r1)                                                            \
+    do {                                                                                              \
+        vst1q_u8(reinterpret_cast<uint8_t*>(r0), vld1q_u8(reinterpret_cast<const uint8_t*>(sw)));                      \
+        vst1q_u8(reinterpret_cast<uint8_t*>(r1), vld1q_u8(reinterpret_cast<const uint8_t*>((sw) + 16)));               \
+    } while (0)
+#define BL_COPY_PAIR_FROM_LINEAR(sw, r0, r1)                                                          \
+    do {                                                                                              \
+        vst1q_u8(reinterpret_cast<uint8_t*>(sw), vld1q_u8(reinterpret_cast<const uint8_t*>(r0)));                      \
+        vst1q_u8(reinterpret_cast<uint8_t*>((sw) + 16), vld1q_u8(reinterpret_cast<const uint8_t*>(r1)));               \
+    } while (0)
+#else
+#define BL_COPY_PAIR_TO_LINEAR(sw, r0, r1)                                                            \
+    do {                                                                                              \
+        std::memcpy((r0), (sw), 16);                                                                  \
+        std::memcpy((r1), (sw) + 16, 16);                                                             \
+    } while (0)
+#define BL_COPY_PAIR_FROM_LINEAR(sw, r0, r1)                                                          \
+    do {                                                                                              \
+        std::memcpy((sw), (r0), 16);                                                                  \
+        std::memcpy((sw) + 16, (r1), 16);                                                             \
+    } while (0)
+#endif
 #include "texture/block_linear_kernel.inc"
 #undef BL_KERNEL_NS
 #undef BL_COPY_PAIR_TO_LINEAR
@@ -42,8 +73,12 @@ void Sse2Swizzle(const BlockLinearSurface& s, u8* sw, const u8* lin, const Linea
 } // namespace Detail
 
 bool CpuHasAvx2() {
+#if defined(NVNVK_BL_X86)
     static const bool has = __builtin_cpu_supports("avx2");
     return has;
+#else
+    return false; // block_linear_cpu_avx2.cpp is empty off x86; Auto resolves to the 16-byte kernel
+#endif
 }
 
 namespace {
@@ -120,7 +155,9 @@ bool CpuDeswizzle(const BlockLinearSurface& s, const u8* swizzled, u8* linear, c
             NVNVK_LOG_ERROR("CpuDeswizzle: AVX2 requested but the CPU has none");
             return false;
         }
+#if defined(NVNVK_BL_X86)
         fn = &Detail::Avx2Deswizzle;
+#endif
     }
     Parallel<DeswizzleFn>(s, r, opt.threads, [&](u64 a, u64 b) { fn(s, swizzled, linear, dst, a, b); });
     return true;
@@ -143,7 +180,9 @@ bool CpuSwizzle(const BlockLinearSurface& s, u8* swizzled, const u8* linear, con
             NVNVK_LOG_ERROR("CpuSwizzle: AVX2 requested but the CPU has none");
             return false;
         }
+#if defined(NVNVK_BL_X86)
         fn = &Detail::Avx2Swizzle;
+#endif
     }
     Parallel<SwizzleFn>(s, r, opt.threads, [&](u64 a, u64 b) { fn(s, swizzled, linear, src, a, b); });
     return true;

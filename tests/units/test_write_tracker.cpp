@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "gpu_test_util.h"
+#include "nvn_vk_atomic_ref.h"
 #include "test_framework.h"
 #include "texture/write_tracker.h"
 
@@ -39,9 +40,9 @@ struct Mem {
     Mem(const Mem&) = delete;
 };
 
-inline void Store(u8* p, u64 v) { std::atomic_ref<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
+inline void Store(u8* p, u64 v) { ::NvnVk::AtomicRef<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
 inline u64 Load(const u8* p) {
-    return std::atomic_ref<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(std::memory_order_relaxed);
+    return ::NvnVk::AtomicRef<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(std::memory_order_relaxed);
 }
 
 WriteTracker& WT() { return WriteTracker::Instance(); }
@@ -794,6 +795,9 @@ TEST(WriteTrackerBig490MB) {
 
 GPU_TEST(WriteTrackerImportProbe) {
     // Which kinds of host memory can the driver import? (informational; drives the notes)
+    if (!ctx.caps.external_memory_host) {
+        SKIP("no VK_EXT_external_memory_host on this device (the library mirrors pools there: HostPoolStrategy::Auto)");
+    }
     struct Case {
         const char* name;
         size_t n;
@@ -834,6 +838,9 @@ GPU_TEST(WriteTrackerImportProbe) {
 
 GPU_TEST(WriteTrackerWithImportedHostMemory) {
     const size_t n = 2 << 20;
+    if (!ctx.caps.external_memory_host) {
+        SKIP("no VK_EXT_external_memory_host on this device (the library mirrors pools there: HostPoolStrategy::Auto)");
+    }
     const int fd = memfd_create("wt_gpu", 0);
     CHECK(fd >= 0 && ftruncate(fd, n) == 0);
     u8* a = static_cast<u8*>(mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));

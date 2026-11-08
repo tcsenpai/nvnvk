@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "nvn_vk_atomic_ref.h"
 #include "texture/write_tracker.h"
 
 using namespace NvnVk;
@@ -55,7 +56,7 @@ struct Region {
     }
 };
 
-inline void Touch(u8* p) { std::atomic_ref<u8>(*p).store(2, std::memory_order_relaxed); }
+inline void Touch(u8* p) { ::NvnVk::AtomicRef<u8>(*p).store(2, std::memory_order_relaxed); }
 
 double Median(std::vector<double> v) {
     std::sort(v.begin(), v.end());

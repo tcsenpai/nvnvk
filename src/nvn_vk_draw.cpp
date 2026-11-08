@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The draw path of the NVN -> Vulkan backend: NVN GPU state tracking (CmdState), program resolution, texture preparation,
-// dynamic state (VK_EXT_shader_object + extended dynamic state 1-3 + vertex input dynamic state), descriptors (descriptor
-// buffers, program/), draws, dispatch, occlusion counters and conditional rendering. See the development notes (nvn_native_m3).
+// dynamic state (VK_EXT_shader_object + extended dynamic state 1-3 + vertex input dynamic state, or the pipeline backend's
+// VkPipelines with the state the device cannot set dynamically folded into their key), descriptors (descriptor buffers, program/),
+// draws, dispatch, occlusion counters and conditional rendering. See the development notes (nvn_native_m3).
 
 #include "nvn_vk_env.h"
 #include "nvn_vk_firstuse.h"
@@ -306,7 +307,7 @@ bool StageDescriptorKey(u32 k, const Shaders::StageBinding& b, const Shaders::St
     const Shaders::StageInterface& iface = *b.iface;
     key.Mix(k);
     key.Mix(reinterpret_cast<u64>(b.iface));
-    key.Mix(reinterpret_cast<u64>(b.shader));
+    key.Mix(reinterpret_cast<u64>(b.code));
     key.Mix(b.constants_address);
     key.Mix(b.constants_size);
     bool c0 = false;
@@ -1093,7 +1094,7 @@ bool Executor::PrepareSampledTextures(const ResolvedProgram& rp, bool& cacheable
     };
     for (u32 k = 0; k < rp.stages.size(); ++k) {
         const auto& b = rp.stages[k];
-        if (!b.shader || !b.iface) continue;
+        if (!b.code || !b.iface) continue;
         const Shaders::StageResources& res = s_.resources[k];
         for (const auto& t : b.iface->textures) {
             if (Texture* tex = lookup(Shaders::TextureHandleOf(t, res))) {
@@ -1496,7 +1497,30 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
         d.vp.scissor[i] = MakeScissor(s, i, w, h);
     }
 
+    // ---- pipeline backend: what the device cannot set dynamically goes into the pipeline key ----
+    if (const Shaders::PipelineCache* pc = dev.pipelines.get()) {
+        const Shaders::PipelineDynamicCaps& dc = pc->Dynamic();
+        Shaders::PipelineStaticState& st = e.pipe_static;
+        std::memset(static_cast<void*>(&st), 0, sizeof(st));
+        st.topology_class = static_cast<u8>(Shaders::TopologyClassOf(in.topology));
+        if (!dc.polygon_mode) st.polygon_mode = static_cast<u8>(d.raster.polygon);
+        if (!dc.depth_clamp) st.depth_clamp = static_cast<u8>(d.raster.depth_clamp);
+        if (!dc.depth_clip) st.depth_clip = static_cast<u8>(d.raster.depth_clip);
+        if (!dc.rasterization_samples) st.samples = static_cast<u8>(d.ms.samples);
+        if (!dc.sample_mask) st.sample_mask = d.ms.sample_mask;
+        if (!dc.alpha_to_coverage) st.alpha_to_coverage = static_cast<u8>(d.ms.alpha_to_coverage);
+        if (!dc.logic_op_enable) st.logic_enable = static_cast<u8>(d.blend.logic_enable);
+        if (!dc.logic_op && d.blend.logic_enable) st.logic_op = static_cast<u8>(d.blend.logic);
+        for (u32 i = 0; i < d.blend.count && i < 8; ++i) {
+            if (!dc.color_blend_enable && d.blend.enable[i]) st.blend_enable |= 1u << i;
+            // the equation only matters while blending is (or may be dynamically) on
+            if (!dc.color_blend_equation && (dc.color_blend_enable || d.blend.enable[i])) st.blend_equation[i] = d.blend.equation[i];
+            if (!dc.color_write_mask) st.write_mask |= (d.blend.write_mask[i] & 0xFu) << (i * 4);
+        }
+    }
+
     // ---- emission (diff against the command buffer's shadow) ----
+    // (pipeline backend: setters of state its pipelines keep static are null, that state is part of the pipeline key above)
     const DynState& o = e.dyn;
     const bool all = !e.valid;
     u32 groups_emitted = 0, groups_skipped = 0;
@@ -1512,8 +1536,8 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
         vkCmdSetDepthBiasEnable(cmd, d.raster.bias_enable);
         vkCmdSetDepthBias(cmd, d.raster.bias_constant, d.raster.bias_clamp, d.raster.bias_slope);
         vkCmdSetLineWidth(cmd, d.raster.line_width);
-        f.CmdSetPolygonMode(cmd, d.raster.polygon);
-        f.CmdSetDepthClampEnable(cmd, d.raster.depth_clamp);
+        if (f.CmdSetPolygonMode) f.CmdSetPolygonMode(cmd, d.raster.polygon);
+        if (f.CmdSetDepthClampEnable) f.CmdSetDepthClampEnable(cmd, d.raster.depth_clamp);
         if (f.CmdSetDepthClipEnable) f.CmdSetDepthClipEnable(cmd, d.raster.depth_clip);
         if (f.CmdSetDepthClipNegativeOneToOne) f.CmdSetDepthClipNegativeOneToOne(cmd, VK_FALSE);
     }
@@ -1539,19 +1563,19 @@ void Executor::SetupDrawState(VkCommandBuffer cmd, const DrawStateInput& in) {
         }
     }
     if (changed(d.ms, o.ms)) {
-        f.CmdSetRasterizationSamples(cmd, d.ms.samples);
+        if (f.CmdSetRasterizationSamples) f.CmdSetRasterizationSamples(cmd, d.ms.samples);
         const VkSampleMask masks[2] = {d.ms.sample_mask, d.ms.sample_mask};
-        f.CmdSetSampleMask(cmd, d.ms.samples, masks);
-        f.CmdSetAlphaToCoverageEnable(cmd, d.ms.alpha_to_coverage);
+        if (f.CmdSetSampleMask) f.CmdSetSampleMask(cmd, d.ms.samples, masks);
+        if (f.CmdSetAlphaToCoverageEnable) f.CmdSetAlphaToCoverageEnable(cmd, d.ms.alpha_to_coverage);
         if (f.CmdSetAlphaToOneEnable) f.CmdSetAlphaToOneEnable(cmd, VK_FALSE);
     }
     if (changed(d.blend, o.blend)) {
-        f.CmdSetLogicOpEnable(cmd, d.blend.logic_enable);
+        if (f.CmdSetLogicOpEnable) f.CmdSetLogicOpEnable(cmd, d.blend.logic_enable);
         if (f.CmdSetLogicOp) f.CmdSetLogicOp(cmd, d.blend.logic);
         if (d.blend.count) {
-            f.CmdSetColorBlendEnable(cmd, 0, d.blend.count, d.blend.enable.data());
-            f.CmdSetColorBlendEquation(cmd, 0, d.blend.count, d.blend.equation.data());
-            f.CmdSetColorWriteMask(cmd, 0, d.blend.count, d.blend.write_mask.data());
+            if (f.CmdSetColorBlendEnable) f.CmdSetColorBlendEnable(cmd, 0, d.blend.count, d.blend.enable.data());
+            if (f.CmdSetColorBlendEquation) f.CmdSetColorBlendEquation(cmd, 0, d.blend.count, d.blend.equation.data());
+            if (f.CmdSetColorWriteMask) f.CmdSetColorWriteMask(cmd, 0, d.blend.count, d.blend.write_mask.data());
         }
         vkCmdSetBlendConstants(cmd, d.blend.constants.data());
     }
@@ -1721,7 +1745,7 @@ void Executor::Draw(const CmdDraw& c) {
             for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
                 const auto& prog = s_.programs[k];
                 if (!prog) {
-                    same = same && !draw_cache_->rp.stages[k].shader;
+                    same = same && !draw_cache_->rp.stages[k].code;
                     continue;
                 }
                 u32 reuse = k;
@@ -1736,7 +1760,7 @@ void Executor::Draw(const CmdDraw& c) {
                     vfor[k] = prog.get();
                 }
                 if (vres[reuse].status != Shaders::ProgramPipelineState::Status::Ready ||
-                    vres[reuse].stages[k].shader != draw_cache_->rp.stages[k].shader ||
+                    vres[reuse].stages[k].code != draw_cache_->rp.stages[k].code ||
                     vres[reuse].stages[k].iface != draw_cache_->rp.stages[k].iface) {
                     same = false;
                 }
@@ -1810,13 +1834,16 @@ void Executor::Draw(const CmdDraw& c) {
             local_rp.stages[k] = st.stages[k];
         }
         const auto& vs = local_rp.stages[static_cast<u32>(StageSlot::Vertex)];
-        if (!vs.shader || !vs.iface) {
+        if (!vs.code || !vs.iface) {
             skip("the bound program has no vertex stage");
             return;
         }
-        local_rp.vertex_input_mask = vs.iface->vertex_input_mask;
+        // pipeline backend: locations the SPIR-V declares without loading them get the zero dummy attribute (a pipeline with dynamic vertex
+        // input needs one for every declared input, VUID-vkCmdDraw-Input-07939; shader objects: vertex_inputs is 0)
+        local_rp.vertex_input_extra = vs.code->vertex_inputs & ~vs.iface->vertex_input_mask;
+        local_rp.vertex_input_mask = vs.iface->vertex_input_mask | local_rp.vertex_input_extra;
         const auto& fs = local_rp.stages[static_cast<u32>(StageSlot::Fragment)];
-        local_rp.has_fragment = fs.shader != VK_NULL_HANDLE && fs.iface;
+        local_rp.has_fragment = fs.code != nullptr && fs.iface;
         if (local_rp.has_fragment) {
             local_rp.fragment_color_mask = fs.iface->fragment_color_mask;
         }
@@ -1873,23 +1900,30 @@ void Executor::Draw(const CmdDraw& c) {
         Shaders::BindDescriptorBuffer(*pdev, cmd);
         e.descriptor_buffer_bound = true;
     }
-    // shaders
-    std::array<VkShaderEXT, Shaders::kGraphicsStageSlotCount> shaders{};
-    for (u32 k = 0; k < shaders.size(); ++k) {
-        shaders[k] = rp.stages[k].shader;
+    // shaders (shader objects; the pipeline backend binds its pipeline once the vertex input is known, below)
+    const bool use_pipelines = pdev->pipelines != nullptr;
+    std::array<const Shaders::StageCode*, Shaders::kGraphicsStageSlotCount> codes{};
+    for (u32 k = 0; k < codes.size(); ++k) {
+        codes[k] = rp.stages[k].code;
     }
     bool shaders_rebound = false;
-    if (!e.shaders_bound || shaders != e.shaders) {
-        shaders_rebound = true;
-        static constexpr std::array<VkShaderStageFlagBits, 5> kStages = {
-            VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-            VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
-        pdev->fns.CmdBindShaders(cmd, 5, kStages.data(), shaders.data());
-        e.shaders = shaders;
-        e.shaders_bound = true;
-        perf.shader_binds.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        perf.shader_bind_skips.fetch_add(1, std::memory_order_relaxed);
+    if (!use_pipelines) {
+        if (!e.shaders_bound || codes != e.shaders) {
+            shaders_rebound = true;
+            static constexpr std::array<VkShaderStageFlagBits, 5> kStages = {
+                VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
+                VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+            std::array<VkShaderEXT, Shaders::kGraphicsStageSlotCount> shaders{};
+            for (u32 k = 0; k < shaders.size(); ++k) {
+                shaders[k] = codes[k] ? codes[k]->shader : VK_NULL_HANDLE;
+            }
+            pdev->fns.CmdBindShaders(cmd, 5, kStages.data(), shaders.data());
+            e.shaders = codes;
+            e.shaders_bound = true;
+            perf.shader_binds.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            perf.shader_bind_skips.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     lap.Mark(ReplaySection::DynamicState);
@@ -1914,7 +1948,7 @@ void Executor::Draw(const CmdDraw& c) {
             if (!(rp.vertex_input_mask & (1u << loc))) continue;
             bool real = false;
             VkFormat vkfmt = VK_FORMAT_UNDEFINED;
-            if (loc < s_.attrib_count && s_.attribs[loc].format != 0) {
+            if (loc < s_.attrib_count && s_.attribs[loc].format != 0 && !(rp.vertex_input_extra & (1u << loc))) {
                 const Guest::VertexAttribStateData& a = s_.attribs[loc];
                 const FormatInfo* fi = GetFormatInfo(a.format);
                 vkfmt = fi ? fi->vertex : VK_FORMAT_UNDEFINED;
@@ -1982,9 +2016,46 @@ void Executor::Draw(const CmdDraw& c) {
     }
     const std::array<bool, 32>& stream_used = dc.vi_stream_used;
     const bool dummy_used = dc.vi_dummy_used;
+    if (use_pipelines) {
+        // ---- pipeline backend: stages + attachment formats + static state (SetupDrawState) + static vertex input ----
+        Shaders::GraphicsPipelineKey key;
+        std::memset(static_cast<void*>(&key), 0, sizeof(key));
+        for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
+            key.stage[k] = codes[k] ? codes[k]->id : 0;
+        }
+        key.color_count = std::min<u32>(s_.color_count, 8);
+        for (u32 i = 0; i < key.color_count; ++i) {
+            key.color_format[i] = s_.color[i].tex ? s_.color[i].view.format : VK_FORMAT_UNDEFINED;
+        }
+        if (s_.depth.tex) {
+            if (s_.depth.tex->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) key.depth_format = s_.depth.view.format;
+            if (s_.depth.tex->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) key.stencil_format = s_.depth.view.format;
+        }
+        key.vertex_input = pdev->fns.CmdSetVertexInput ? 0 : dc.vi_hash;
+        key.st = e.pipe_static;
+        if (!e.pipeline || std::memcmp(&key, &e.pipe_key, sizeof(key)) != 0) {
+            const Shaders::VertexInputDesc vi{{dc.vi_bindings.data(), dc.vi_binding_count}, {dc.vi_attrs.data(), dc.vi_attr_count}};
+            const VkPipeline pipeline = pdev->pipelines->Graphics(key, codes, vi);
+            if (!pipeline) {
+                e.pipeline = VK_NULL_HANDLE;
+                skip("graphics pipeline creation failed (see the log)");
+                return;
+            }
+            if (pipeline != e.pipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                perf.shader_binds.fetch_add(1, std::memory_order_relaxed);
+                shaders_rebound = true; // the vertex input is set again after the bind (the validation layer expects that order)
+            }
+            e.pipeline = pipeline;
+            e.pipe_key = key;
+        } else {
+            perf.shader_bind_skips.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     // The vertex input state is part of the command buffer's dynamic state: it only has to be recorded again when the description
-    // changed or the shaders were rebound since (VK_EXT_shader_object ties the vertex input to the bound vertex shader).
-    if (!(cache_on && vi_hit && e.vertex_input_valid && !shaders_rebound)) {
+    // changed or the shaders were rebound since (VK_EXT_shader_object ties the vertex input to the bound vertex shader). Pipeline
+    // backend without dynamic vertex input (setter null): the description is part of the pipeline key.
+    if (pdev->fns.CmdSetVertexInput && !(cache_on && vi_hit && e.vertex_input_valid && !shaders_rebound)) {
         pdev->fns.CmdSetVertexInput(cmd, dc.vi_binding_count, dc.vi_bindings.data(), dc.vi_attr_count, dc.vi_attrs.data());
         e.vertex_input_hash = dc.vi_hash;
         e.vertex_input_valid = true;
@@ -2034,10 +2105,10 @@ void Executor::Draw(const CmdDraw& c) {
     StageKey memo_key;
     for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
         const Shaders::StageBinding& b = rp.stages[k];
-        if (!b.shader || !b.iface) continue;
+        if (!b.code || !b.iface) continue;
         Shaders::StageResources& res = s_.resources[k];
         DrawCache::Stage& sc = dc.stage[k];
-        if (cache_on && sc.valid && sc.iface == b.iface && sc.shader == b.shader && sc.res_version == res.res_version &&
+        if (cache_on && sc.valid && sc.iface == b.iface && sc.shader == b.code && sc.res_version == res.res_version &&
             sc.texture_pool == s_.texture_pool.get() && sc.sampler_pool == s_.sampler_pool.get() &&
             sc.texture_epoch == tex_epoch_now && sc.sampler_epoch == smp_epoch_now && sc.layout_epoch == layout_epoch_now) {
             // The set bound for this stage by an earlier draw of this command buffer is still exact: neither its inputs nor the
@@ -2200,7 +2271,7 @@ void Executor::Draw(const CmdDraw& c) {
             // a set that could not be completed (ring full, no fallback image) is not remembered: the next draw tries again
             sc.valid = r.ok && !(r.problem_count != 0 && r.problem[r.problem_count - 1].kind == Problems::Kind::DescriptorRingFull);
             sc.iface = b.iface;
-            sc.shader = b.shader;
+            sc.shader = b.code;
             sc.res_version = res.res_version;
             sc.texture_pool = s_.texture_pool.get();
             sc.sampler_pool = s_.sampler_pool.get();
@@ -2315,7 +2386,7 @@ void Executor::RecordFrameDumpDraw(const CmdDraw& c, const ResolvedProgram& rp, 
     d.instance_count = c.instance_count;
     for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
         const auto& prog = s_.programs[k];
-        if (!prog || !rp.stages[k].shader) continue;
+        if (!prog || !rp.stages[k].code) continue;
         if (const auto data = std::static_pointer_cast<Shaders::ProgramData>(prog->backend_data); data && data->stages[k]) {
             d.shader[k] = data->stages[k]->blob->hash.Hex();
         }
@@ -2344,7 +2415,7 @@ void Executor::RecordFrameDumpDraw(const CmdDraw& c, const ResolvedProgram& rp, 
     static const char* const sampled_filter = ::NvnVk::GetEnv("NVNVK_FRAME_DUMP_SAMPLED");
     for (u32 k = 0; k < Shaders::kGraphicsStageSlotCount; ++k) {
         const auto& b = rp.stages[k];
-        if (!b.shader || !b.iface) continue;
+        if (!b.code || !b.iface) continue;
         for (const auto& t : b.iface->textures) {
             FrameDump::DrawInfo::Tex ti;
             ti.stage = Shaders::StageName(static_cast<StageSlot>(k));
@@ -2453,7 +2524,7 @@ void Executor::Do(const CmdDispatch& c) {
     view.stages = {};
     EndRenderingFor(PassBreak::Dispatch); // dispatches are outside render passes
     const auto& b = st.stages[static_cast<u32>(StageSlot::Compute)];
-    if (!b.shader || !b.iface) {
+    if (!b.code || !b.iface) {
         return;
     }
     // sampled textures / images of the compute stage
@@ -2498,10 +2569,13 @@ void Executor::Do(const CmdDispatch& c) {
         Shaders::BindDescriptorBuffer(*pdev, cmd);
         e.descriptor_buffer_bound = true;
     }
-    if (!e.compute_bound || e.compute_shader != b.shader) {
-        Shaders::BindProgramShaders(*pdev, cmd, st);
+    if (!e.compute_bound || e.compute_shader != b.code) {
+        if (!Shaders::BindProgramShaders(*pdev, cmd, st)) {
+            ReportOnce("compute pipeline creation failed (see the log)");
+            return;
+        }
         e.compute_bound = true;
-        e.compute_shader = b.shader;
+        e.compute_shader = b.code;
     }
     const u64 retire = session_.RetireValue();
     Shaders::StageResources& res = s_.resources[static_cast<u32>(StageSlot::Compute)];

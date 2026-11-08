@@ -11,6 +11,7 @@
 
 #include "nvn_vk_guest_memory.h"
 #include "nvn_vk_runtime.h"
+#include "program/pipeline_cache.h"
 
 namespace NvnVk::Shaders {
 
@@ -113,17 +114,18 @@ ShaderProgramBackend::DeviceRuntime* ShaderProgramBackend::Ensure(Context& ctx) 
     }
     auto rt = std::make_shared<DeviceRuntime>();
     rt->ctx = &ctx;
-    rt->device = ProgramDevice::Create(ctx);
+    const bool cache_off = [&] {
+        const char* e = ::NvnVk::GetEnv("NVNVK_SHADER_CACHE");
+        return e && e[0] == '0';
+    }();
+    const std::string cache_dir = cache_off ? std::string{} : options_.cache_dir.value_or(ShaderDiskCache::DefaultDirectory());
+    rt->device = ProgramDevice::Create(ctx, cache_dir); // (the pipeline backend keeps its VkPipelineCache under the same directory)
     if (!rt->device) {
         failed_ctx_ = &ctx;
         return nullptr;
     }
     ShaderManagerConfig config;
-    const bool cache_off = [&] {
-        const char* e = ::NvnVk::GetEnv("NVNVK_SHADER_CACHE");
-        return e && e[0] == '0';
-    }();
-    config.cache_dir = cache_off ? std::string{} : options_.cache_dir.value_or(ShaderDiskCache::DefaultDirectory());
+    config.cache_dir = cache_dir;
     config.worker_threads = options_.worker_threads ? options_.worker_threads : DefaultThreads();
     config.log_every_stage = options_.log_every_stage || (::NvnVk::GetEnv("NVNVK_SHADER_LOG") != nullptr);
     if (const char* e = ::NvnVk::GetEnv("NVNVK_SHADER_EAGER")) {
@@ -302,13 +304,13 @@ ProgramPipelineState ResolveProgram(Context& ctx, Program& program, const SpecIn
         const u32 slot = static_cast<u32>(p.slot);
         StageBinding& b = out.stages[slot];
         b.stage = p.slot;
-        b.shader = p.variant->shader;
+        b.code = &p.variant->code;
         b.iface = &p.variant->iface;
         b.constants_address = p.entry->ConstantsAddress();
         b.constants_size = p.entry->ConstantsSize();
         b.program_hash = p.entry->blob->hash.lo;
         if (slot < kGraphicsStageSlotCount) {
-            out.bind_shaders[slot] = p.variant->shader;
+            out.bind_shaders[slot] = p.variant->code.shader;
         }
     }
     out.vertex_input_mask = out.stages[static_cast<u32>(StageSlot::Vertex)].iface
@@ -350,7 +352,11 @@ std::string ProgramBackendReport(Context& ctx) {
                   c.writer.max_op_ms, static_cast<unsigned long long>(c.loads), c.load_ms_max,
                   static_cast<unsigned long long>(c.loads_over_10ms), static_cast<unsigned long long>(c.hits_from_queue),
                   static_cast<unsigned long long>(s.used_list_dropped));
-    return buf;
+    std::string out = buf;
+    if (manager->device.pipelines) {
+        out += "\n" + manager->device.pipelines->Report();
+    }
+    return out;
 }
 
 } // namespace NvnVk::Shaders

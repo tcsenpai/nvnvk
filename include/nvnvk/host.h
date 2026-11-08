@@ -24,10 +24,10 @@ namespace NvnVk {
 
 /// Native window of the host as the windowing system names it (what vkCreate<Platform>SurfaceKHR needs).
 struct WindowInfo {
-    enum class Type { Headless, X11, Wayland, Windows };
+    enum class Type { Headless, X11, Wayland, Windows, Android };
     Type type = Type::Headless;
-    void* display_connection = nullptr; ///< Display* (X11), wl_display* (Wayland), unused on Windows
-    void* render_surface = nullptr;     ///< Window (X11), wl_surface* (Wayland), HWND (Windows)
+    void* display_connection = nullptr; ///< Display* (X11), wl_display* (Wayland), unused on Windows and Android
+    void* render_surface = nullptr;     ///< Window (X11), wl_surface* (Wayland), HWND (Windows), ANativeWindow* (Android)
 };
 
 /// Where the frame goes inside the window: the render area in device pixels and the destination rectangle of the game image

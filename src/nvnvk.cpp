@@ -348,6 +348,7 @@ ContextCreateInfo MakeContextInfo(const Config& config, Host& host) {
     info.preferred_device_index = config.preferred_device_index;
     info.preferred_device_name = config.preferred_device_name;
     info.enable_validation = config.enable_validation;
+    info.get_instance_proc_addr = config.vulkan_get_instance_proc_addr;
     return info;
 }
 

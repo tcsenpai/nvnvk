@@ -32,7 +32,11 @@ u64 NowNs() {
 }
 
 void LowerThisThreadPriority() {
-#ifdef __linux__
+#if defined(__ANDROID__)
+    // Bionic: nice 19 for this thread only. No raw ioprio_set: Bionic has no wrapper for it, and an app process runs under a seccomp
+    // allowlist where a syscall outside the list kills the process (SIGSYS); not verified for this one, so it is not risked.
+    setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 19);
+#elif defined(__linux__)
     const auto tid = static_cast<id_t>(::syscall(SYS_gettid));
     setpriority(PRIO_PROCESS, tid, 19);
     // best-effort class, lowest level (7): an idle-class writer could starve forever behind a busy disk

@@ -5,10 +5,12 @@
 #include "program/program_device.h"
 
 #include "nvn_vk_firstuse.h"
+#include "program/pipeline_cache.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <unordered_map>
 
 namespace NvnVk::Shaders {
 
@@ -29,6 +31,32 @@ bool Load(VkDevice device, F& fn, const char* name) {
     return true;
 }
 
+/// Locations of the Input variables a SPIR-V module declares (OpDecorate Location + OpVariable Input), as a bit mask (< 32).
+u32 SpirvInputLocations(std::span<const u8> code) {
+    const u32* w = reinterpret_cast<const u32*>(code.data());
+    const std::size_t n = code.size() / 4;
+    std::unordered_map<u32, u32> location;
+    std::vector<u32> inputs;
+    for (std::size_t i = 5; i < n;) {
+        const u32 op = w[i] & 0xffff, len = w[i] >> 16;
+        if (len == 0 || i + len > n) {
+            break;
+        }
+        if (op == 71 /* OpDecorate */ && len >= 4 && w[i + 2] == 30 /* Location */) {
+            location[w[i + 1]] = w[i + 3];
+        } else if (op == 59 /* OpVariable */ && len >= 4 && w[i + 3] == 1 /* Input */) {
+            inputs.push_back(w[i + 2]);
+        }
+        i += len;
+    }
+    u32 mask = 0;
+    for (u32 id : inputs) {
+        if (const auto it = location.find(id); it != location.end() && it->second < 32) {
+            mask |= 1u << it->second;
+        }
+    }
+    return mask;
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------
@@ -109,9 +137,9 @@ std::string DescriptorRing::DiagReport() {
 // ---------------------------------------------------------------------------------------------------------
 // ProgramDevice
 // ---------------------------------------------------------------------------------------------------------
-std::unique_ptr<ProgramDevice> ProgramDevice::Create(Context& ctx) {
+std::unique_ptr<ProgramDevice> ProgramDevice::Create(Context& ctx, const std::string& pipeline_cache_root) {
     std::unique_ptr<ProgramDevice> dev{new ProgramDevice(ctx)};
-    if (!dev->Init()) {
+    if (!dev->Init(pipeline_cache_root)) {
         return nullptr;
     }
     return dev;
@@ -177,7 +205,7 @@ void ProgramDevice::DestroyMappedBuffer(MappedBuffer& b) {
     b = {};
 }
 
-bool ProgramDevice::Init() {
+bool ProgramDevice::Init(const std::string& pipeline_cache_root) {
     if (!MakeShaderHostInfo(ctx, host)) {
         return false;
     }
@@ -188,25 +216,29 @@ bool ProgramDevice::Init() {
     ok &= Load(d, fns.GetDescriptorSetLayoutBindingOffset, "vkGetDescriptorSetLayoutBindingOffsetEXT");
     ok &= Load(d, fns.CmdBindDescriptorBuffers, "vkCmdBindDescriptorBuffersEXT");
     ok &= Load(d, fns.CmdSetDescriptorBufferOffsets, "vkCmdSetDescriptorBufferOffsetsEXT");
-    ok &= Load(d, fns.CreateShaders, "vkCreateShadersEXT");
-    ok &= Load(d, fns.DestroyShader, "vkDestroyShaderEXT");
-    ok &= Load(d, fns.GetShaderBinaryData, "vkGetShaderBinaryDataEXT");
-    ok &= Load(d, fns.CmdBindShaders, "vkCmdBindShadersEXT");
-    ok &= Load(d, fns.CmdSetVertexInput, "vkCmdSetVertexInputEXT");
-    ok &= Load(d, fns.CmdSetPolygonMode, "vkCmdSetPolygonModeEXT");
-    ok &= Load(d, fns.CmdSetRasterizationSamples, "vkCmdSetRasterizationSamplesEXT");
-    ok &= Load(d, fns.CmdSetSampleMask, "vkCmdSetSampleMaskEXT");
-    ok &= Load(d, fns.CmdSetAlphaToCoverageEnable, "vkCmdSetAlphaToCoverageEnableEXT");
-    ok &= Load(d, fns.CmdSetLogicOpEnable, "vkCmdSetLogicOpEnableEXT");
-    ok &= Load(d, fns.CmdSetDepthClampEnable, "vkCmdSetDepthClampEnableEXT");
-    ok &= Load(d, fns.CmdSetColorBlendEnable, "vkCmdSetColorBlendEnableEXT");
-    ok &= Load(d, fns.CmdSetColorBlendEquation, "vkCmdSetColorBlendEquationEXT");
-    ok &= Load(d, fns.CmdSetColorWriteMask, "vkCmdSetColorWriteMaskEXT");
+    if (!host.pipelines) {
+        ok &= Load(d, fns.CreateShaders, "vkCreateShadersEXT");
+        ok &= Load(d, fns.DestroyShader, "vkDestroyShaderEXT");
+        ok &= Load(d, fns.GetShaderBinaryData, "vkGetShaderBinaryDataEXT");
+        ok &= Load(d, fns.CmdBindShaders, "vkCmdBindShadersEXT");
+        ok &= Load(d, fns.CmdSetVertexInput, "vkCmdSetVertexInputEXT");
+        ok &= Load(d, fns.CmdSetPolygonMode, "vkCmdSetPolygonModeEXT");
+        ok &= Load(d, fns.CmdSetRasterizationSamples, "vkCmdSetRasterizationSamplesEXT");
+        ok &= Load(d, fns.CmdSetSampleMask, "vkCmdSetSampleMaskEXT");
+        ok &= Load(d, fns.CmdSetAlphaToCoverageEnable, "vkCmdSetAlphaToCoverageEnableEXT");
+        ok &= Load(d, fns.CmdSetLogicOpEnable, "vkCmdSetLogicOpEnableEXT");
+        ok &= Load(d, fns.CmdSetDepthClampEnable, "vkCmdSetDepthClampEnableEXT");
+        ok &= Load(d, fns.CmdSetColorBlendEnable, "vkCmdSetColorBlendEnableEXT");
+        ok &= Load(d, fns.CmdSetColorBlendEquation, "vkCmdSetColorBlendEquationEXT");
+        ok &= Load(d, fns.CmdSetColorWriteMask, "vkCmdSetColorWriteMaskEXT");
+    }
     // Optional state: setting (and, with shader objects, *having to set*) a dynamic state depends on the enabled feature, not on the
     // entry point being resolvable (vkGetDeviceProcAddr returns pointers for extensions that are not enabled).
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 feats{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    feats.pNext = &eds3;
+    if (ctx.caps.extended_dynamic_state3) {
+        feats.pNext = &eds3;
+    }
     vkGetPhysicalDeviceFeatures2(ctx.physical_device, &feats);
     auto optional = [&](auto& fn, const char* name, bool feature) {
         if (feature) {
@@ -217,8 +249,10 @@ bool ProgramDevice::Init() {
     optional(fns.CmdSetDepthClipEnable, "vkCmdSetDepthClipEnableEXT", eds3.extendedDynamicState3DepthClipEnable);
     optional(fns.CmdSetTessellationDomainOrigin, "vkCmdSetTessellationDomainOriginEXT", eds3.extendedDynamicState3TessellationDomainOrigin);
     optional(fns.CmdSetDepthClipNegativeOneToOne, "vkCmdSetDepthClipNegativeOneToOneEXT", false); // VK_EXT_depth_clip_control is not enabled
-    optional(fns.CmdSetLogicOp, "vkCmdSetLogicOpEXT", true);
-    optional(fns.CmdSetPatchControlPoints, "vkCmdSetPatchControlPointsEXT", true);
+    if (!host.pipelines) {
+        optional(fns.CmdSetLogicOp, "vkCmdSetLogicOpEXT", true);
+        optional(fns.CmdSetPatchControlPoints, "vkCmdSetPatchControlPointsEXT", true);
+    }
     if (!ok) {
         return false;
     }
@@ -294,6 +328,25 @@ bool ProgramDevice::Init() {
     if (!sink_buffer.buffer) {
         return false;
     }
+    if (host.pipelines) {
+        // the PipelineCache decides which state stays dynamic (device features, NVNVK_PIPELINE_DYNAMIC); only those setters are loaded
+        pipelines = std::make_unique<PipelineCache>(*this, pipeline_cache_root);
+        const PipelineDynamicCaps& dc = pipelines->Dynamic();
+        optional(fns.CmdSetVertexInput, "vkCmdSetVertexInputEXT", dc.vertex_input);
+        optional(fns.CmdSetPolygonMode, "vkCmdSetPolygonModeEXT", dc.polygon_mode);
+        optional(fns.CmdSetRasterizationSamples, "vkCmdSetRasterizationSamplesEXT", dc.rasterization_samples);
+        optional(fns.CmdSetSampleMask, "vkCmdSetSampleMaskEXT", dc.sample_mask);
+        optional(fns.CmdSetAlphaToCoverageEnable, "vkCmdSetAlphaToCoverageEnableEXT", dc.alpha_to_coverage);
+        if (!dc.alpha_to_one) fns.CmdSetAlphaToOneEnable = nullptr;
+        optional(fns.CmdSetLogicOpEnable, "vkCmdSetLogicOpEnableEXT", dc.logic_op_enable);
+        optional(fns.CmdSetLogicOp, "vkCmdSetLogicOpEXT", dc.logic_op);
+        optional(fns.CmdSetDepthClampEnable, "vkCmdSetDepthClampEnableEXT", dc.depth_clamp);
+        if (!dc.depth_clip) fns.CmdSetDepthClipEnable = nullptr;
+        optional(fns.CmdSetColorBlendEnable, "vkCmdSetColorBlendEnableEXT", dc.color_blend_enable);
+        optional(fns.CmdSetColorBlendEquation, "vkCmdSetColorBlendEquationEXT", dc.color_blend_equation);
+        optional(fns.CmdSetColorWriteMask, "vkCmdSetColorWriteMaskEXT", dc.color_write_mask);
+        fns.CmdSetTessellationDomainOrigin = nullptr; // not in the pipelines' dynamic state list (no tessellation draws seen)
+    }
     NVNVK_LOG_INFO("program backend: %s; stage descriptor set %llu bytes (%u bindings), descriptor ring %llu MiB",
                    host.summary.c_str(), static_cast<unsigned long long>(set_size), kNumBindings,
                    static_cast<unsigned long long>(kRingSize >> 20));
@@ -302,6 +355,7 @@ bool ProgramDevice::Init() {
 
 ProgramDevice::~ProgramDevice() {
     ctx.WaitIdle();
+    pipelines.reset(); // writes the pipeline cache file, destroys the pipelines
     for (auto& [key, f] : fallback_images) {
         vkDestroyImageView(ctx.device, f.view, nullptr);
         vkDestroyImage(ctx.device, f.image, nullptr);
@@ -351,9 +405,34 @@ u64 ProgramDevice::AllocateConstants(std::span<const u8> bytes) {
     return address;
 }
 
-VkShaderEXT ProgramDevice::CreateShader(StageSlot stage, bool binary, std::span<const u8> code, bool* incompatible) {
+bool ProgramDevice::CreateStage(StageSlot stage, bool cached, std::span<const u8> code, StageCode& out, bool* incompatible) {
     if (incompatible) {
         *incompatible = false;
+    }
+    out = {};
+    out.stage = stage;
+    if (host.pipelines) {
+        // a VkShaderModule: pipelines are built from it at the first draw / dispatch that needs them (PipelineCache)
+        if (code.empty() || code.size() % 4 != 0) {
+            NVNVK_LOG_ERROR("program backend: %s stage code of %zu bytes is not SPIR-V", StageName(stage), code.size());
+            return false;
+        }
+        VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mci.codeSize = code.size();
+        mci.pCode = reinterpret_cast<const u32*>(code.data());
+        const VkResult r = vkCreateShaderModule(ctx.device, &mci, nullptr, &out.module);
+        if (r != VK_SUCCESS) {
+            NVNVK_LOG_ERROR("program backend: vkCreateShaderModule (%s, %s) failed: %s", StageName(stage),
+                            cached ? "cached SPIR-V" : "SPIR-V", VkResultName(r));
+            out.module = VK_NULL_HANDLE;
+            return false;
+        }
+        // content id: a stage destroyed and created again (the game re-creates programs) finds the pipelines built for it
+        out.id = HashBytes(code.data(), code.size(), 0x70697065).lo | 1;
+        if (stage == StageSlot::Vertex) {
+            out.vertex_inputs = SpirvInputLocations(code);
+        }
+        return true;
     }
     VkShaderCreateInfoEXT ci{VK_STRUCTURE_TYPE_SHADER_CREATE_INFO_EXT};
     ci.flags = 0;
@@ -381,45 +460,69 @@ VkShaderEXT ProgramDevice::CreateShader(StageSlot stage, bool binary, std::span<
         ci.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         break;
     }
-    ci.codeType = binary ? VK_SHADER_CODE_TYPE_BINARY_EXT : VK_SHADER_CODE_TYPE_SPIRV_EXT;
+    ci.codeType = cached ? VK_SHADER_CODE_TYPE_BINARY_EXT : VK_SHADER_CODE_TYPE_SPIRV_EXT;
     ci.codeSize = code.size();
     ci.pCode = code.data();
     ci.pName = "main";
     ci.setLayoutCount = kGraphicsStageSlotCount;
     ci.pSetLayouts = set_layouts.data();
-    VkShaderEXT shader{};
-    const VkResult r = fns.CreateShaders(ctx.device, 1, &ci, nullptr, &shader);
-    if (r == VK_INCOMPATIBLE_SHADER_BINARY_EXT && binary) {
+    const VkResult r = fns.CreateShaders(ctx.device, 1, &ci, nullptr, &out.shader);
+    if (r == VK_INCOMPATIBLE_SHADER_BINARY_EXT && cached) {
         if (incompatible) {
             *incompatible = true;
         }
-        return VK_NULL_HANDLE;
+        out.shader = VK_NULL_HANDLE;
+        return false;
     }
     if (r != VK_SUCCESS) {
         NVNVK_LOG_ERROR("program backend: vkCreateShadersEXT (%s, %s) failed: %s", StageName(stage),
-                        binary ? "binary" : "SPIR-V", VkResultName(r));
-        return VK_NULL_HANDLE;
+                        cached ? "binary" : "SPIR-V", VkResultName(r));
+        out.shader = VK_NULL_HANDLE;
+        return false;
     }
-    return shader;
+    return true;
 }
 
-bool ProgramDevice::GetShaderBinary(VkShaderEXT shader, std::vector<u8>& out) {
+bool ProgramDevice::StageRecord(const StageCode& code, std::span<const u8> spirv, std::vector<u8>& out) {
+    if (host.pipelines) {
+        out.assign(spirv.begin(), spirv.end());
+        return !out.empty();
+    }
     size_t size = 0;
-    if (fns.GetShaderBinaryData(ctx.device, shader, &size, nullptr) != VK_SUCCESS || size == 0) {
+    if (fns.GetShaderBinaryData(ctx.device, code.shader, &size, nullptr) != VK_SUCCESS || size == 0) {
         return false;
     }
     out.resize(size);
-    if (fns.GetShaderBinaryData(ctx.device, shader, &size, out.data()) != VK_SUCCESS) {
+    if (fns.GetShaderBinaryData(ctx.device, code.shader, &size, out.data()) != VK_SUCCESS) {
         return false;
     }
     out.resize(size);
     return true;
 }
 
-void ProgramDevice::DestroyShader(VkShaderEXT shader) {
-    if (shader) {
-        fns.DestroyShader(ctx.device, shader, nullptr);
+void ProgramDevice::DestroyStage(StageCode& code) {
+    if (code.shader) {
+        fns.DestroyShader(ctx.device, code.shader, nullptr);
     }
+    if (code.module) {
+        vkDestroyShaderModule(ctx.device, code.module, nullptr);
+    }
+    code = {};
+}
+
+void ProgramDevice::RetireStages(std::vector<StageCode> codes) {
+    if (codes.empty()) {
+        return;
+    }
+    // (pipelines built from these stages stay: they do not reference the modules, and the same SPIR-V comes back with the same id)
+    // The GPU may still execute work that bound these stages. The deferred function must not touch the ProgramDevice: it may be
+    // destroyed (Context shutdown hook) before the Context runs its remaining garbage.
+    ctx.DeferDestroy([device = ctx.device, destroy = fns.DestroyShader, codes = std::move(codes)] {
+        for (const StageCode& c : codes) {
+            if (c.shader) destroy(device, c.shader, nullptr);
+            if (c.module) vkDestroyShaderModule(device, c.module, nullptr);
+        }
+    });
 }
 
 } // namespace NvnVk::Shaders

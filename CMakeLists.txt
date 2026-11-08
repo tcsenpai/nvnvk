@@ -58,9 +58,10 @@ set(NVNVK_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 find_package(Threads REQUIRED)
 
 # ---- nvnvk_diag: std-only diagnostics (critical-path trace, hitch detector); compiled in, disabled at run time -----------------
-add_library(nvnvk_diag STATIC src/diag/crit_trace.cpp src/diag/hitch_log.cpp)
+# nvn_vk_env.cpp (GetEnv / CacheDir, std-only) lives here so that the diagnostics read their switches through GetEnv like the rest.
+add_library(nvnvk_diag STATIC src/diag/crit_trace.cpp src/diag/hitch_log.cpp src/nvn_vk_env.cpp)
 add_library(nvnvk::diag ALIAS nvnvk_diag)
-target_include_directories(nvnvk_diag PUBLIC ${NVNVK_INCLUDE_DIR})
+target_include_directories(nvnvk_diag PUBLIC ${NVNVK_INCLUDE_DIR} PRIVATE ${NVNVK_SRC_DIR})
 target_compile_features(nvnvk_diag PUBLIC cxx_std_20)
 target_link_libraries(nvnvk_diag PRIVATE Threads::Threads)
 
@@ -76,12 +77,6 @@ if (NVNVK_FETCH_DEPS)
     endif()
     list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
     include(NvnvkDeps)
-endif()
-if (NOT Vulkan_LIBRARY)
-    find_library(Vulkan_LIBRARY NAMES vulkan vulkan-1)
-endif()
-if (NOT Vulkan_LIBRARY)
-    message(FATAL_ERROR "nvnvk: the Vulkan loader (libvulkan) was not found; install the Vulkan loader development package")
 endif()
 if (NOT TARGET Vulkan::Headers)
     find_package(Vulkan)
@@ -109,9 +104,12 @@ target_compile_features(nvnvk PUBLIC cxx_std_20)
 # Position-independent code is NOT forced: -fPIC changes the code generated for every global and call of the library (GOT loads, no
 # inlining across interposable functions) and measurably slows the replay and call paths. Follow the parent: set
 # CMAKE_POSITION_INDEPENDENT_CODE=ON before add_subdirectory when the library goes into a shared object.
+# The Vulkan loader is not linked: every command goes through the dispatch table of nvn_vk_dispatch.h, loaded from the host's
+# vkGetInstanceProcAddr or from the platform loader opened at run time (dlopen). VK_NO_PROTOTYPES makes a direct call fail to compile.
 target_link_libraries(nvnvk
     PUBLIC nvnvk_diag Vulkan::Headers
-    PRIVATE GPUOpen::VulkanMemoryAllocator fmt::fmt Threads::Threads ${Vulkan_LIBRARY} ${CMAKE_DL_LIBS})
+    PRIVATE GPUOpen::VulkanMemoryAllocator fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_definitions(nvnvk PRIVATE VK_NO_PROTOTYPES)
 if (NOT MSVC)
     # written against plain -Wall -Wextra; a host's stricter -Wconversion / -Wshadow flags are kept off for this code
     target_compile_options(nvnvk PRIVATE -Wall -Wextra -Wno-conversion -Wno-shadow)

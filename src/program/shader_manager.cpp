@@ -17,7 +17,6 @@
 
 #include <pthread.h>
 #include <sys/resource.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace NvnVk::Shaders {
@@ -43,23 +42,14 @@ StageEntry::~StageEntry() {
     if (manager->Dead()) {
         return; // the device is gone (or going): its shader objects are destroyed with it
     }
-    std::vector<VkShaderEXT> shaders;
+    std::vector<StageCode> codes;
     for (auto& v : variants_) {
-        if (v->shader) {
-            shaders.push_back(v->shader);
+        if (v->code.Valid()) {
+            codes.push_back(v->code);
         }
     }
-    if (shaders.empty()) {
-        return;
-    }
-    // The GPU may still execute work that bound these shaders. The deferred function must not touch the ProgramDevice: it may
-    // be destroyed (Context shutdown hook) before the Context runs its remaining garbage.
-    ProgramDevice& dev = manager->device;
-    dev.ctx.DeferDestroy([device = dev.ctx.device, destroy = dev.fns.DestroyShader, shaders = std::move(shaders)] {
-        for (VkShaderEXT s : shaders) {
-            destroy(device, s, nullptr);
-        }
-    });
+    // The GPU may still execute work that bound these stages: destroyed once it finished (with their pipelines)
+    manager->device.RetireStages(std::move(codes));
 }
 
 std::vector<QueryId> StageEntry::Queries() const {
@@ -220,9 +210,8 @@ void ShaderManager::Shutdown() {
     for (auto& e : live) {
         std::scoped_lock lock{e->mutex_};
         for (auto& v : e->variants_) {
-            if (v->shader) {
-                device.DestroyShader(v->shader);
-                v->shader = VK_NULL_HANDLE;
+            if (v->code.Valid()) {
+                device.DestroyStage(v->code);
             }
         }
     }
@@ -344,8 +333,8 @@ void ShaderManager::QueueUsedVariants(const std::shared_ptr<StageEntry>& entry_p
 void ShaderManager::WorkerMain(bool background) {
     pthread_setname_np(pthread_self(), background ? "NvnShaderBg" : "NvnShaderFg");
     if (background) {
-        // Bulk warm-up must not compete with the game or the user's session: lowest CPU priority (per thread on Linux).
-        setpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)), 19);
+        // Bulk warm-up must not compete with the game or the user's session: lowest CPU priority (per thread on Linux and Android).
+        setpriority(PRIO_PROCESS, static_cast<id_t>(::gettid()), 19);
     }
     for (;;) {
         Job job;
@@ -490,17 +479,16 @@ bool ShaderManager::FromCache(StageEntry& entry, StageVariant& variant) {
         return false;
     }
     const auto t0 = Clock::now();
+    StageCode code;
     bool incompatible = false;
-    VkShaderEXT shader = device.CreateShader(entry.blob->stage, true, rec.binary, &incompatible);
+    const bool created = device.CreateStage(entry.blob->stage, true, rec.binary, code, &incompatible);
     variant.create_ms = MsSince(t0);
-    if (!shader) {
+    if (!created) {
         // rejected binary (driver update) or a driver failure: forget the record and translate again
         cache_.Erase(entry.blob->hash, variant.answers);
         return false;
     }
-    variant.shader = shader;
-    variant.iface = std::move(rec.iface);
-    variant.from_cache = true;
+    variant.code = code;
     return true;
 }
 
@@ -515,7 +503,7 @@ void ShaderManager::Realize(const std::shared_ptr<StageEntry>& entry_ptr, StageV
         const char* v = ::NvnVk::GetEnv("NVNVK_SHADER_FINISH_FIRST");
         return !(v && v[0] == '0');
     }();
-    VkShaderEXT store_after_finish{};
+    std::unique_ptr<TranslatedStage> store_after_finish; // the SPIR-V of a stage whose record is stored after Finish
     bool ok = FromCache(entry, variant);
     if (!ok) {
         AnswerTable table;
@@ -538,24 +526,25 @@ void ShaderManager::Realize(const std::shared_ptr<StageEntry>& entry_ptr, StageV
             const auto t1 = Clock::now();
             const std::span<const u8> code{reinterpret_cast<const u8*>(translated->spirv.data()),
                                            translated->spirv.size() * sizeof(u32)};
-            VkShaderEXT shader = device.CreateShader(entry.blob->stage, false, code, nullptr);
+            StageCode created;
+            const bool ok_create = device.CreateStage(entry.blob->stage, false, code, created, nullptr);
             variant.create_ms = MsSince(t1);
-            if (!shader) {
-                variant.error = "vkCreateShadersEXT failed";
-                NVNVK_LOG_ERROR("program backend: vkCreateShadersEXT for %s shader %s failed (see above)",
-                                StageName(entry.blob->stage), entry.blob->hash.Hex().c_str());
+            if (!ok_create) {
+                variant.error = device.UsesPipelines() ? "vkCreateShaderModule failed" : "vkCreateShadersEXT failed";
+                NVNVK_LOG_ERROR("program backend: creating the %s shader %s failed (see above)", StageName(entry.blob->stage),
+                                entry.blob->hash.Hex().c_str());
             } else {
-                variant.shader = shader;
-                variant.iface = std::move(translated->iface);
+                variant.code = created;
+                variant.iface = std::move(translated->iface); // (the SPIR-V stays in `translated`)
                 {
                     std::scoped_lock s{stats_mutex_};
                     ++stats_.translated;
                 }
                 if (finish_first && cache_.Enabled()) {
-                    store_after_finish = shader; // a draw waits for the variant, not for the disk write
+                    store_after_finish = std::move(translated); // a draw waits for the variant, not for the disk write
                 } else {
                     std::vector<u8> binary;
-                    if (cache_.Enabled() && device.GetShaderBinary(shader, binary)) {
+                    if (cache_.Enabled() && device.StageRecord(created, code, binary)) {
                         cache_.Store(entry.blob->hash, variant.answers, variant.iface, binary);
                     }
                 }
@@ -577,10 +566,12 @@ void ShaderManager::Realize(const std::shared_ptr<StageEntry>& entry_ptr, StageV
     }
     Finish(entry, variant, ok);
     if (store_after_finish) {
-        // variant.shader / iface are immutable once Ready; vkGetShaderBinaryDataEXT is a pure query of a live shader object (the entry
+        // variant.code / iface are immutable once Ready; vkGetShaderBinaryDataEXT is a pure query of a live shader object (the entry
         // keeps it alive: this job holds entry_ptr)
+        const std::span<const u8> code{reinterpret_cast<const u8*>(store_after_finish->spirv.data()),
+                                       store_after_finish->spirv.size() * sizeof(u32)};
         std::vector<u8> binary;
-        if (device.GetShaderBinary(store_after_finish, binary)) {
+        if (device.StageRecord(variant.code, code, binary)) {
             cache_.Store(entry.blob->hash, variant.answers, variant.iface, binary);
         }
     }
@@ -611,17 +602,25 @@ void ShaderManager::Warm(const std::shared_ptr<StageEntry>& entry_ptr) {
     }
     const auto t1 = Clock::now();
     const std::span<const u8> code{reinterpret_cast<const u8*>(translated->spirv.data()), translated->spirv.size() * sizeof(u32)};
-    VkShaderEXT shader = device.CreateShader(entry.blob->stage, false, code, nullptr);
-    const double create_ms = MsSince(t1);
-    if (shader) {
-        std::vector<u8> binary;
-        if (device.GetShaderBinary(shader, binary)) {
-            cache_.Store(entry.blob->hash, variant.answers, translated->iface, binary);
-        }
-        device.DestroyShader(shader); // never bound by any draw: safe to destroy at once
+    double create_ms = 0;
+    if (device.UsesPipelines()) {
+        // the record is the SPIR-V itself: nothing to create
+        std::vector<u8> record(code.begin(), code.end());
+        cache_.Store(entry.blob->hash, variant.answers, translated->iface, record);
     } else {
-        NVNVK_LOG_ERROR("program backend: vkCreateShadersEXT for %s shader %s failed (see above)", StageName(entry.blob->stage),
-                        entry.blob->hash.Hex().c_str());
+        StageCode created;
+        const bool ok_create = device.CreateStage(entry.blob->stage, false, code, created, nullptr);
+        create_ms = MsSince(t1);
+        if (ok_create) {
+            std::vector<u8> binary;
+            if (device.StageRecord(created, code, binary)) {
+                cache_.Store(entry.blob->hash, variant.answers, translated->iface, binary);
+            }
+            device.DestroyStage(created); // never bound by any draw: safe to destroy at once
+        } else {
+            NVNVK_LOG_ERROR("program backend: vkCreateShadersEXT for %s shader %s failed (see above)", StageName(entry.blob->stage),
+                            entry.blob->hash.Hex().c_str());
+        }
     }
     std::scoped_lock s{stats_mutex_};
     ++stats_.translated;

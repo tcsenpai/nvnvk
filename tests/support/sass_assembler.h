@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -137,9 +138,7 @@ constexpr u64 Mov32i(u32 rd, u32 imm) {
     return detail::Base(op::kMov32i) | detail::Rd(rd) | detail::Put(0xF, 12, 4) | detail::Put(imm, 20, 32);
 }
 constexpr u32 FloatBits(float f) {
-    u32 v = 0;
-    std::memcpy(&v, &f, 4);
-    return v;
+    return std::bit_cast<u32>(f); // not memcpy: Bionic's fortified memcpy is not constexpr-usable (clang -Winvalid-constexpr)
 }
 constexpr u64 Mov32f(u32 rd, float value) { return Mov32i(rd, FloatBits(value)); }
 /// S2R Rd, SR (special register number: 33 = SR_TID_X, 34 = TID_Y, 35 = TID_Z, 37 = CTAID_X, 17 = INVOCATION_ID, 0 = LANEID).

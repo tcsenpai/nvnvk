@@ -34,6 +34,9 @@ enum class HostPoolStrategy {
 struct ContextCreateInfo {
     /// Enable VK_LAYER_KHRONOS_validation when installed (a warning is logged otherwise).
     bool enable_validation = false;
+    /// The Vulkan entry point every command is loaded through (Config::vulkan_get_instance_proc_addr); null = the platform
+    /// loader, opened at run time (nvn_vk_dispatch.h).
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr = nullptr;
     /// Extra instance extensions (the WSI ones needed by `create_surface`, e.g. VK_KHR_xcb_surface).
     std::vector<const char*> instance_extensions;
     /// Creates a VkSurfaceKHR for the NVN native window value the game passes to
@@ -87,6 +90,11 @@ struct DeviceCaps {
     u32 api_version{};
     bool is_discrete{};
     bool shader_object{};
+    /// The program backend builds VkPipelines instead of using shader objects (docs/nvn-layer.md "Pipeline backend"): the device lacks
+    /// VK_EXT_shader_object, or NVNVK_PIPELINE_BACKEND=1 forces it. NVNVK_PIPELINE_BACKEND=0 keeps shader objects only.
+    bool program_pipelines{};
+    bool graphics_pipeline_library{};        ///< VK_EXT_graphics_pipeline_library + VK_KHR_pipeline_library enabled (pipeline backend only)
+    bool depth_clip_enable{};                ///< VK_EXT_depth_clip_enable enabled with depthClipEnable
     bool descriptor_buffer{};                ///< VK_EXT_descriptor_buffer enabled (program/ descriptor model)
     bool vertex_input_dynamic_state{};       ///< VK_EXT_vertex_input_dynamic_state enabled (shader-object draws need it)
     bool workgroup_memory_explicit_layout{}; ///< VK_KHR_workgroup_memory_explicit_layout enabled

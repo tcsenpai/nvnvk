@@ -16,20 +16,24 @@ ones itself (`EDEN_NVN_<X>` became `NVNVK_<X>`, `EDEN_HITCH` and `EDEN_HITCH_MS`
 of nvn-native sets the `NVNVK_*` names directly). The hook-mode switch of that host (`EDEN_NVN=auto|native|trace|off`) belongs to the host, not to the library, and is not
 listed here.
 
-**How the table below was made.** Every environment name that appears in a `GetEnv("...")` call under `src`, plus the five names read
-by the std-only diagnostics (`src/diag`), was collected by a script (2026-10-15); the default and the meaning of each were then reviewed by
-hand against the code around its first use. A name that is added to the code without a row here is a documentation bug; the check is
+**How the table below was made.** Every environment name that appears in a `GetEnv("...")` call under `src` (the diagnostics of `src/diag`
+included) was collected by a script (2026-10-15); the default and the meaning of each were then reviewed by hand against the code around
+its first use. A name that is added to the code without a row here is a documentation bug; the check is
 `grep -rhoE 'GetEnv\("[A-Z_0-9]+' src include | sort -u` against the first column.
 
 ## How the library reads them
 
 - All reads go through `NvnVk::GetEnv(name)` (`nvn_vk_env.h`), which is `getenv` except that names starting with `NVNVK_` read as
-  **unset** after `Initialize` was given `Config::allow_env_overrides = false`. `HOME`, `XDG_*` and `TMPDIR` are always visible.
+  **unset** after `Initialize` was given `Config::allow_env_overrides = false`. `HOME`, `XDG_*` and `TMPDIR` are always visible. There is
+  no direct `getenv` in the library; `nvn_vk_env.cpp` is compiled into `nvnvk_diag` (std-only) so that the diagnostics use it too.
 - Most switches are read **once**, at first use, into a function-local `static`: changing the variable later in the process has no effect, and
   a host that sets one must do so before `Initialize`.
-- **Exceptions that `allow_env_overrides` cannot close:** the five variables `NVNVK_HITCH`, `NVNVK_HITCH_MS`, `NVNVK_WAITLOG`,
-  `NVNVK_WAITLOG_MAX_MB` and `NVNVK_PCSAMPLE` are read by `nvnvk_diag` (`std::getenv` only, no dependency on the rest of the library)
-  during static initialisation. They are only "closed" in a process that never sets them.
+- **Read before `Initialize`:** the five variables `NVNVK_HITCH`, `NVNVK_HITCH_MS`, `NVNVK_WAITLOG`, `NVNVK_WAITLOG_MAX_MB` and
+  `NVNVK_PCSAMPLE` are read by `nvnvk_diag` during **static initialisation** (through `GetEnv`, but before any `Config` exists), so
+  `allow_env_overrides` cannot close them: they are only "closed" in a process that never sets them. For the same reason a host that sets
+  variables at run time (Android: the app writes them with `setenv` from its settings or an `env.txt` before the core starts) reaches these
+  five only if they are in the environment **before the library is loaded**; static initialisation runs when the shared object that
+  contains nvnvk is loaded (`System.loadLibrary` on Android). Every other switch is read later and works when set before `Initialize`.
 - Boolean switches differ in what counts as "on": some test only that the variable is set (`!= nullptr`), some require a non-empty value,
   some treat a leading `0` as off. The table says which.
 
@@ -58,9 +62,14 @@ hand against the code around its first use. A name that is added to the code wit
 4. `$HOME/.cache/nvnvk`;
 5. none (empty).
 
-The directory holds the **shader binary cache** (a subdirectory per host key), `last_run_summary.txt` and `previous_run_summary.txt`, and is
-where stall dumps (`watchdog_<pid>_<n>.txt`) go unless `NVNVK_WATCHDOG_DIR` says otherwise. A host that wants a private location (for
-example a profile directory of its own) passes it as `Config::cache_dir`.
+On **Android** an app process has no `XDG_CACHE_HOME`, and `HOME` is not the app's private directory (not verified in an app process), so
+the host passes `Config::cache_dir` (for example the app's `getCacheDir()` path); it is the first rule, so nothing else is needed. Without it
+the dump files fall back to `std::filesystem::temp_directory_path()`, which is `/tmp` (absent on Android) unless `TMPDIR` is set.
+
+The directory holds the **shader binary cache** (`shaders/<host key>/`; the pipeline backend's shader records use a key of their own),
+the pipeline backend's **pipeline cache** (`pipelines/<vendor>-<device>-<driver>-<pipelineCacheUUID>.bin`), `last_run_summary.txt` and
+`previous_run_summary.txt`, and is where stall dumps (`watchdog_<pid>_<n>.txt`) go unless `NVNVK_WATCHDOG_DIR` says otherwise. A host
+that wants a private location (for example a profile directory of its own) passes it as `Config::cache_dir`.
 
 `StatePath(file)` is `<CacheDir()>/<file>`, and **when there is no cache directory `<temporary directory>/<file>`**, where the temporary
 directory is `std::filesystem::temp_directory_path()`, i.e. **`$TMPDIR`** when set, else `/tmp`. The developer dump files that have a
@@ -114,10 +123,10 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_TEX_DEBUG` | unset (off) | `nvn_vk_draw.cpp` | Any value: log every sampled texture once (format, size, pool kind, offset, whether it needs an update, layout). |
 | `NVNVK_DEBUG_COMPUTE` | unset (off) | `nvn_vk_draw.cpp` | Any value: log every compute dispatch with the shader hash and the bound storage-buffer slots. |
 | `NVNVK_XFB_TRACE` | unset (off) | `nvn_vk_xfb.cpp` | Any value: compact event trace of transform-feedback captures (at most 400 lines). |
-| `NVNVK_WAITLOG` | unset (off) | `diag/crit_trace.cpp` | `<file>`: critical-path trace (a lock-free per-thread event ring: guest kernel waits, scheduler switches, NVN calls, the layer's own waits). Format: `include/nvnvk/diag/crit_trace.h`. **Read with `std::getenv` at static initialisation: not closed by `allow_env_overrides`.** |
+| `NVNVK_WAITLOG` | unset (off) | `diag/crit_trace.cpp` | `<file>`: critical-path trace (a lock-free per-thread event ring: guest kernel waits, scheduler switches, NVN calls, the layer's own waits). Format: `include/nvnvk/diag/crit_trace.h`. **Read through `GetEnv` at static initialisation (library load): not closed by `allow_env_overrides`, and must be set before the library is loaded.** |
 | `NVNVK_WAITLOG_MAX_MB` | 3000 | `diag/crit_trace.cpp` | Size cap of the critical-path file in MiB; later records are dropped. Read like `NVNVK_WAITLOG`. |
 | `NVNVK_PCSAMPLE` | unset (off) | `diag/crit_trace.cpp` | `<hz>` (needs `NVNVK_WAITLOG`): adds a guest-PC sampler for the JIT cores. Read like `NVNVK_WAITLOG`. |
-| `NVNVK_HITCH` | unset (off) | `diag/hitch_log.cpp` | `<file>`: hitch detector: events (svc > 1 ms without a thread switch, shader-cache writes, the 5 s writers) and a per-thread / `/proc` sampler, on the frame timeline. Format: `include/nvnvk/diag/hitch_log.h`. **Read with `std::getenv` at static initialisation: not closed by `allow_env_overrides`.** |
+| `NVNVK_HITCH` | unset (off) | `diag/hitch_log.cpp` | `<file>`: hitch detector: events (svc > 1 ms without a thread switch, shader-cache writes, the 5 s writers) and a per-thread / `/proc` sampler, on the frame timeline. Format: `include/nvnvk/diag/hitch_log.h`. **Read through `GetEnv` at static initialisation (library load): not closed by `allow_env_overrides`, and must be set before the library is loaded.** |
 | `NVNVK_HITCH_MS` | 20 (minimum 5) | `diag/hitch_log.cpp` | Tick of the hitch sampler in milliseconds. Read like `NVNVK_HITCH`. |
 | `NVNVK_SAMPLE_PROF` | 0 (off) | `nvn_vk_sampler_prof.cpp` | `<hz>`: statistical profiler of the replay thread (a POSIX timer on the thread's CPU clock stores the interrupted instruction pointer). |
 | `NVNVK_SAMPLE_PROF_OUT` | unset | `nvn_vk_sampler_prof.cpp` | File the profiler histogram (with `/proc/self/maps`) is written to when the final report is built. |
@@ -156,6 +165,10 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_DRAW_CACHE` | off | `nvn_vk_draw.cpp` | `1`: exact draw caches on (no measurable gain was found); `verify`: on, and every hit is recomputed from scratch and compared. |
 | `NVNVK_DESC_VERIFY` | off | `nvn_vk_draw.cpp` | Any value: every hit of the descriptor-set memo is recomputed and compared with the ring contents (counter `memo_mismatch` must be 0). |
 | `NVNVK_DESC_RING` | unset | `program/program_device.cpp` | `sys`: keep the descriptor ring in cached system memory instead of the write-combined BAR (A/B experiment). |
+| `NVNVK_PIPELINE_BACKEND` | auto | `nvn_vk_context.cpp` | Program backend: unset = shader objects when the device has `VK_EXT_shader_object`, VkPipelines otherwise; `1` = force the pipeline backend (desktop development of the Android path, [nvn-layer.md](nvn-layer.md#65-pipeline-backend)); `0` = shader objects only (no rendering without them). |
+| `NVNVK_PIPELINE_GPL` | on | `nvn_vk_context.cpp` | Pipeline backend only. `0`: do not enable `VK_EXT_graphics_pipeline_library`; every pipeline is one monolithic `vkCreateGraphicsPipelines` (default: libraries + fast link when the device has the extension). |
+| `NVNVK_PIPELINE_DYNAMIC` | `all` | `program/pipeline_cache.cpp` | Pipeline backend only. Which state the pipelines leave dynamic: `all` = every extended dynamic state 2/3 and vertex-input state the device has; `stock` = no EDS3 (what the Thor's stock Adreno driver offers); `core` = Vulkan 1.3 core dynamic state only (static vertex input too). The rest is part of the pipeline key. Unknown values warn and use `all`. |
+| `NVNVK_PIPELINE_CACHE` | on | `program/pipeline_cache.cpp` | Pipeline backend only. `0`: no `<cache dir>/pipelines/*.bin` file (the `VkPipelineCache` still serves the run). Default: loaded at start, written by a background thread every 30 s while new pipelines appear and at shutdown. |
 | `NVNVK_FULL_RESOLUTION` | off | `nvn_vk_draw.cpp` | `1`: every GPU timestamp counter report reads the same value, i.e. the guest measures 0 GPU time, so a title that scales its resolution from measured GPU time stays at full resolution. |
 | `NVNVK_ANISO_FORCE` | unset (the game's own value) | `nvn_vk_texture.cpp` | `<ratio>`: anisotropic filtering of every trilinear/bilinear mip-mapped colour sampler at least at that ratio. |
 | `NVNVK_STAGING_ARENA` | on | `texture/texture_content.cpp` | `0`: one allocation per staging surface instead of 32 MiB arena chunks. |
@@ -170,6 +183,7 @@ A name in the **File** column is the first file(s) under `src` that read it. "An
 | `NVNVK_TEX_AUDIT` | off | `texture/backing/texture_backing_nvn.cpp` | Any value: once per present, re-read the guest memory of textures believed clean and compare with a fresh CPU de-swizzle (counter `stale` must be 0). |
 | `NVNVK_TEX_AUDIT_MS` | 500 | `texture/backing/texture_backing_nvn.cpp` | Minimum interval per texture between audits, ms. |
 | `NVNVK_TEX_AUDIT_MIN_KB` | 0 | `texture/backing/texture_backing_nvn.cpp` | Skip textures smaller than this (each audit is a synchronous GPU read-back). |
+| `NVNVK_DEPTH_CONVERT_U32` | off (automatic) | `texture/depth_convert.cpp` | `1`: force the 32-bit depth/stencil conversion kernel (`texture/shaders/depth_convert_u32.comp`). It is chosen automatically when the device lacks `shaderInt64`, `storageBuffer8BitAccess` or `shaderInt8` (Qualcomm 1.3.128: no int64; Turnip 26: no 8-bit storage); the results are the same bit for bit (`tests/units/test_depth_convert.cpp` passes with both kernels). |
 | `NVNVK_WT_HOT` | `4,0,8` | `nvnvk.cpp` | `off` or `F,S,C`: hot-page demotion of the write tracker: F faults per frame or S consecutive frames with a fault (0 = off) demote a page to content hashing; C quiet frames promote it back. |
 | `NVNVK_HOST_WRITE_HOOK` | on | `nvnvk.cpp` | `0`: ignore `OnHostWrite` / `OnRemap` (host-side guest writes stay invisible to the tracker; measurement only). |
 | `NVNVK_HOST_WRITE_LOG` | off | `nvnvk.cpp` | `<min bytes>`: log host writes of at least that size. |

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -9,6 +10,7 @@
 #include <unordered_map>
 
 #include "nvn_vk_replay_opt.h"
+#include "program/pipeline_cache.h"
 #include "program/program_interface.h"
 
 namespace NvnVk::Shaders {
@@ -296,6 +298,15 @@ DescriptorWriteResult WriteStageDescriptors(ProgramDevice& dev, const StageBindi
             address = dev.sink_buffer.address; // writable scratch, never aliases real data
             range = kFallbackBufferRange;
         }
+        if (range > dev.host.max_storage_buffer_range) {
+            // Bound unclamped (the shader indexes the guest's whole buffer): past the device limit the descriptor is invalid. Adreno: 128
+            // MiB. Reported so the Android runs show it; the remedy (global memory through buffer device addresses) is a later plan item.
+            static std::atomic<bool> warned{false};
+            if (!warned.exchange(true)) {
+                NVNVK_LOG_WARN("program backend: a storage buffer of %u bytes is bound, more than the device's maxStorageBufferRange (%u)"
+                               " (reported once)", range, dev.host.max_storage_buffer_range);
+            }
+        }
         PutStorage(dev, set, ssbo.Binding(), address, range);
         ++out.writes;
     }
@@ -398,68 +409,27 @@ void BindDescriptorBuffer(ProgramDevice& dev, VkCommandBuffer cmd) {
     dev.fns.CmdBindDescriptorBuffers(cmd, 1, &bi);
 }
 
-void BindProgramShaders(ProgramDevice& dev, VkCommandBuffer cmd, const ProgramPipelineState& state) {
+bool BindProgramShaders(ProgramDevice& dev, VkCommandBuffer cmd, const ProgramPipelineState& state) {
     if (state.is_compute) {
+        const StageCode* code = state.stages[static_cast<u32>(StageSlot::Compute)].code;
+        if (dev.pipelines) {
+            const VkPipeline p = code ? dev.pipelines->Compute(*code) : VK_NULL_HANDLE;
+            if (!p) {
+                return false;
+            }
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+            return true;
+        }
         const VkShaderStageFlagBits stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        dev.fns.CmdBindShaders(cmd, 1, &stage, &state.stages[static_cast<u32>(StageSlot::Compute)].shader);
-        return;
+        const VkShaderEXT shader = code ? code->shader : VK_NULL_HANDLE;
+        dev.fns.CmdBindShaders(cmd, 1, &stage, &shader);
+        return true;
+    }
+    if (dev.pipelines) {
+        return false; // graphics pipelines depend on the draw state: the draw path binds them
     }
     dev.fns.CmdBindShaders(cmd, kGraphicsStageSlotCount, state.bind_stages.data(), state.bind_shaders.data());
-}
-
-void SetDefaultDynamicState(ProgramDevice& dev, VkCommandBuffer cmd, u32 color_attachment_count, u32 vertex_input_mask) {
-    const ProgramFns& f = dev.fns;
-    vkCmdSetRasterizerDiscardEnable(cmd, VK_FALSE);
-    vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
-    vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
-    vkCmdSetPrimitiveTopology(cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
-    vkCmdSetPrimitiveRestartEnable(cmd, VK_FALSE);
-    vkCmdSetDepthTestEnable(cmd, VK_FALSE);
-    vkCmdSetDepthWriteEnable(cmd, VK_FALSE);
-    vkCmdSetDepthCompareOp(cmd, VK_COMPARE_OP_ALWAYS);
-    vkCmdSetDepthBoundsTestEnable(cmd, VK_FALSE);
-    vkCmdSetStencilTestEnable(cmd, VK_FALSE);
-    vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
-                      VK_COMPARE_OP_ALWAYS);
-    vkCmdSetDepthBiasEnable(cmd, VK_FALSE);
-    vkCmdSetLineWidth(cmd, 1.0f);
-    f.CmdSetPolygonMode(cmd, VK_POLYGON_MODE_FILL);
-    f.CmdSetRasterizationSamples(cmd, VK_SAMPLE_COUNT_1_BIT);
-    const VkSampleMask mask = ~0u;
-    f.CmdSetSampleMask(cmd, VK_SAMPLE_COUNT_1_BIT, &mask);
-    f.CmdSetAlphaToCoverageEnable(cmd, VK_FALSE);
-    if (f.CmdSetAlphaToOneEnable) f.CmdSetAlphaToOneEnable(cmd, VK_FALSE);
-    f.CmdSetLogicOpEnable(cmd, VK_FALSE);
-    f.CmdSetDepthClampEnable(cmd, VK_FALSE);
-    if (f.CmdSetDepthClipEnable) f.CmdSetDepthClipEnable(cmd, VK_TRUE);
-    if (f.CmdSetDepthClipNegativeOneToOne) f.CmdSetDepthClipNegativeOneToOne(cmd, VK_FALSE);
-    if (color_attachment_count != 0) {
-        std::array<VkBool32, 8> blend{};
-        std::array<VkColorComponentFlags, 8> write{};
-        write.fill(VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
-        const u32 n = std::min<u32>(color_attachment_count, 8);
-        f.CmdSetColorBlendEnable(cmd, 0, n, blend.data());
-        f.CmdSetColorWriteMask(cmd, 0, n, write.data());
-    }
-    // vertex input: generic attribute i = float4 at binding 0 offset 16 * i
-    VkVertexInputBindingDescription2EXT binding{VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT};
-    binding.binding = 0;
-    binding.stride = 16 * 32;
-    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-    binding.divisor = 1;
-    std::array<VkVertexInputAttributeDescription2EXT, 32> attrs{};
-    u32 count = 0;
-    for (u32 i = 0; i < 32; ++i) {
-        if (vertex_input_mask & (1u << i)) {
-            attrs[count] = {VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT};
-            attrs[count].location = i;
-            attrs[count].binding = 0;
-            attrs[count].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-            attrs[count].offset = 16 * i;
-            ++count;
-        }
-    }
-    f.CmdSetVertexInput(cmd, count ? 1 : 0, &binding, count, attrs.data());
+    return true;
 }
 
 } // namespace NvnVk::Shaders

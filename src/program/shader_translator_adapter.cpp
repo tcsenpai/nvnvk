@@ -34,7 +34,11 @@ constexpr std::size_t CountMembers() {
 // docs/shader-translation.md (Eden fecc1b4 + the shader_recompiler of this tree).
 constexpr std::size_t kProfileSize = 104, kProfileMembers = 72;
 constexpr std::size_t kHostTranslateInfoSize = 56, kHostTranslateInfoMembers = 19;
+#if defined(_LIBCPP_VERSION)
+constexpr std::size_t kRuntimeInfoSize = 5304, kRuntimeInfoMembers = 18; // libc++ (Android NDK): smaller std containers
+#else
 constexpr std::size_t kRuntimeInfoSize = 5328, kRuntimeInfoMembers = 18;
+#endif
 
 static_assert(sizeof(Shader::Profile) == kProfileSize && CountMembers<Shader::Profile>() == kProfileMembers,
               "Shader::Profile changed (size or member count): review ShaderTranslatorAdapter::FillProfile for the new member, then "

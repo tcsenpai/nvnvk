@@ -3,14 +3,15 @@
 
 // The interface the draw/dispatch path consumes (docs/shader-translation.md "Interfaces"):
 //
-//   ProgramPipelineState  what ResolveProgram returns for the currently bound NVNprogram: the VkShaderEXT of every stage
-//                         (translated + specialised for the bound textures / vertex attributes), status Ready / Pending / Failed
+//   ProgramPipelineState  what ResolveProgram returns for the currently bound NVNprogram: the StageCode (VkShaderEXT, or VkShaderModule
+//                         for the pipeline backend) of every stage (translated + specialised for the bound textures / vertex
+//                         attributes), status Ready / Pending / Failed
 //   DrawResources         the NVN bindings of a stage (uniform / storage buffers, texture / image handles) as plain data
 //   WriteStageDescriptors turns StageResources into the descriptor-buffer bytes of that stage's set
 //
-// Per draw (graphics): ResolveProgram -> (Ready) vkCmdBindShadersEXT via BindProgramShaders -> per stage with a shader:
-// FillC0Table into the stage's c[0] buffer, EmitStageDescriptors (ring allocation + descriptors + set offset), SetDefaultDynamicState once per
-// command buffer then the NVN state setters, vkCmdDraw*. No Vulkan descriptor sets, pools or push descriptors are involved.
+// Per draw (graphics): ResolveProgram -> (Ready) vkCmdBindShadersEXT (shader objects) or a PipelineCache pipeline (pipeline backend) ->
+// per stage with a shader: FillC0Table into the stage's c[0] buffer, EmitStageDescriptors (ring allocation + descriptors + set offset),
+// the NVN state setters (dynamic state), vkCmdDraw*. No Vulkan descriptor sets, pools or push descriptors are involved.
 
 #pragma once
 
@@ -32,7 +33,7 @@ enum class WaitPolicy {
 
 struct StageBinding {
     StageSlot stage{};
-    VkShaderEXT shader{};                  ///< null: the program has no such stage
+    const StageCode* code{};               ///< null: the program has no such stage; valid while the keep_alive lives
     const StageInterface* iface{};         ///< what the shader reads; valid while the ProgramPipelineState's keep_alive lives
     u64 constants_address{};               ///< device address of the program's static constants c[1] (0: none)
     u32 constants_size{};
@@ -46,13 +47,13 @@ struct ProgramPipelineState {
     bool is_compute{};
     std::array<StageBinding, kStageSlotCount> stages{};
     u32 stage_mask{}; ///< bit per StageSlot present in the program
-    /// Arguments of vkCmdBindShadersEXT(cmd, 5, bind_stages, bind_shaders) for graphics (null for absent stages).
+    /// Arguments of vkCmdBindShadersEXT(cmd, 5, bind_stages, bind_shaders) for graphics (null for absent stages; shader-object backend).
     std::array<VkShaderStageFlagBits, kGraphicsStageSlotCount> bind_stages{
         VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
         VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
     std::array<VkShaderEXT, kGraphicsStageSlotCount> bind_shaders{};
     u32 vertex_input_mask{};
-    std::shared_ptr<void> keep_alive; ///< owns the shader objects; hold it for as long as commands referencing them live
+    std::shared_ptr<void> keep_alive; ///< owns the stages; hold it for as long as commands referencing them live
 };
 
 /// Record-time hint (nvnCommandBufferBindProgram): the program's stages are about to be drawn with.
@@ -161,12 +162,9 @@ void SetStageDescriptorOffset(ProgramDevice& device, VkCommandBuffer cmd, VkPipe
 /// vkCmdBindDescriptorBuffersEXT for the descriptor ring: once per command buffer, before any EmitStageDescriptors.
 void BindDescriptorBuffer(ProgramDevice& device, VkCommandBuffer cmd);
 
-/// vkCmdBindShadersEXT for all five graphics stages (or the compute shader).
-void BindProgramShaders(ProgramDevice& device, VkCommandBuffer cmd, const ProgramPipelineState& state);
-
-/// Every dynamic state VK_EXT_shader_object draws require, set to the NVN defaults (triangle list, fill, no cull, CCW, no depth /
-/// stencil / blend, full write masks, 1 sample, no vertex buffers declared). `vertex_input_mask` declares the generic attributes
-/// the vertex shader loads as location i = float4 from binding 0 (the draw path replaces this with the NVN vertex state).
-void SetDefaultDynamicState(ProgramDevice& device, VkCommandBuffer cmd, u32 color_attachment_count, u32 vertex_input_mask);
+/// Shader objects: vkCmdBindShadersEXT for all five graphics stages (or the compute shader). Pipeline backend: compute programs only
+/// (binds the compute pipeline; graphics pipelines depend on the draw state and are bound by the draw path). False when no pipeline
+/// could be created (logged).
+bool BindProgramShaders(ProgramDevice& device, VkCommandBuffer cmd, const ProgramPipelineState& state);
 
 } // namespace NvnVk::Shaders

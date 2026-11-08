@@ -37,7 +37,11 @@ unsigned FuzzScale() {
 constexpr unsigned kSizes[14][2] = {{4, 4},  {5, 4},  {5, 5},  {6, 5},   {6, 6},   {8, 5},  {8, 6},
                                     {8, 8},  {10, 5}, {10, 6}, {10, 8},  {10, 10}, {12, 10}, {12, 12}};
 
+/// tests/data of the source tree, or $NVN_TEST_DATA_DIR at run time (a test binary run on another machine, e.g. pushed to a device).
 std::filesystem::path DataDir() {
+    if (const char* e = std::getenv("NVN_TEST_DATA_DIR"); e && *e) {
+        return std::filesystem::path(e);
+    }
     return std::filesystem::path(NVN_TEST_DATA_DIR);
 }
 

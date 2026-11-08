@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Per-Context Vulkan objects of the program backend: extension entry points, the universal descriptor set layout and
-// pipeline layout, host-visible buffers (c[1] constants, descriptor ring) and the VkShaderEXT creation helpers.
+// pipeline layout, host-visible buffers (c[1] constants, descriptor ring) and the stage creation helpers (VkShaderEXT for the
+// shader-object backend, VkShaderModule + the PipelineCache for the pipeline backend).
 
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -17,13 +19,15 @@
 
 #include "nvn_vk_context.h"
 #include "nvn_vk_watchdog.h"
+#include "program/pipeline_cache.h"
 #include "program/program_abi.h"
 #include "program/shader_host.h"
 
 namespace NvnVk::Shaders {
 
 /// Entry points the program backend and the draw path need beyond Context::fns (descriptor buffer, shader binaries,
-/// the dynamic state shader objects require).
+/// the dynamic state shader objects require). Pipeline backend: the shader-object entry points stay null, and so does every dynamic
+/// state setter of a state the pipelines keep static (PipelineDynamicCaps): the draw path sets a state when its setter is non-null.
 struct ProgramFns {
     PFN_vkGetDescriptorEXT GetDescriptor{};
     PFN_vkGetDescriptorSetLayoutSizeEXT GetDescriptorSetLayoutSize{};
@@ -101,15 +105,33 @@ private:
     std::mutex mutex_;
 };
 
+/// A realised shader stage, what the draw path binds. Shader-object backend: `shader`; pipeline backend: `module` + `id` (a hash of the
+/// SPIR-V: the pipeline key names stages by content, so re-created stages reuse their pipelines). Lives in its StageVariant (stable address).
+struct StageCode {
+    VkShaderEXT shader{};
+    VkShaderModule module{};
+    u64 id{};
+    StageSlot stage{};
+    /// Pipeline backend, vertex stages: the Input locations the SPIR-V declares. The translator's interface lists the generic attributes
+    /// the program loads; the SPIR-V can declare more, and a pipeline with dynamic vertex input needs an attribute for every declared one
+    /// (VUID-vkCmdDraw-Input-07939). 0 for shader objects.
+    u32 vertex_inputs{};
+    [[nodiscard]] bool Valid() const { return shader != VK_NULL_HANDLE || module != VK_NULL_HANDLE; }
+};
+
 class ProgramDevice {
 public:
-    /// Creates the layouts and buffers. Returns nullptr (after logging) when the device cannot run the program backend.
-    static std::unique_ptr<ProgramDevice> Create(Context& ctx);
+    /// Creates the layouts and buffers (and, for the pipeline backend, the PipelineCache backed by `<pipeline_cache_root>/pipelines/`;
+    /// empty = no file). Returns nullptr (after logging) when the device cannot run the program backend.
+    static std::unique_ptr<ProgramDevice> Create(Context& ctx, const std::string& pipeline_cache_root = {});
     ~ProgramDevice();
 
     Context& ctx;
     ShaderHostInfo host;
     ProgramFns fns;
+    /// Pipeline backend only (null with shader objects).
+    std::unique_ptr<PipelineCache> pipelines;
+    [[nodiscard]] bool UsesPipelines() const { return host.pipelines; }
 
     /// The universal per-stage descriptor set layout (kNumBindings bindings, see program_abi.h) and the pipeline layout
     /// made of kGraphicsStageSlotCount of them (set index = StageSlot, compute uses set 0).
@@ -130,11 +152,17 @@ public:
     /// (0 when the arena is exhausted: logged).
     [[nodiscard]] u64 AllocateConstants(std::span<const u8> bytes);
 
-    /// vkCreateShadersEXT for one stage (SPIR-V or a binary from a previous run). `incompatible` is set when a binary
-    /// was rejected (driver update): the caller falls back to SPIR-V.
-    [[nodiscard]] VkShaderEXT CreateShader(StageSlot stage, bool binary, std::span<const u8> code, bool* incompatible);
-    [[nodiscard]] bool GetShaderBinary(VkShaderEXT shader, std::vector<u8>& out);
-    void DestroyShader(VkShaderEXT shader);
+    /// Creates the stage from SPIR-V (`cached` = false) or from a disk-cache record (`cached` = true: a shader binary from a previous run
+    /// for shader objects, the stored SPIR-V for pipelines). `incompatible` is set when a binary was rejected (driver update): the caller
+    /// falls back to SPIR-V. False after logging a failure.
+    [[nodiscard]] bool CreateStage(StageSlot stage, bool cached, std::span<const u8> code, StageCode& out, bool* incompatible);
+    /// The disk-cache record of a stage created from `spirv`: the driver binary (shader objects) or the SPIR-V itself (pipelines).
+    [[nodiscard]] bool StageRecord(const StageCode& code, std::span<const u8> spirv, std::vector<u8>& out);
+    /// Destroys at once (nothing recorded may use it).
+    void DestroyStage(StageCode& code);
+    /// Destroys once the GPU finished the work submitted so far. The deferred work never touches the ProgramDevice. (Pipelines built
+    /// from the stages stay in the PipelineCache: they do not reference the modules.)
+    void RetireStages(std::vector<StageCode> codes);
 
     /// 1x1 zero images the descriptor writer substitutes for unbound / mismatching textures (created on demand, see descriptors.cpp).
     struct FallbackImage {
@@ -152,7 +180,7 @@ public:
 
 private:
     explicit ProgramDevice(Context& c) : ctx(c) {}
-    bool Init();
+    bool Init(const std::string& pipeline_cache_root);
 
     std::mutex constants_mutex_;
     std::vector<MappedBuffer> constants_;

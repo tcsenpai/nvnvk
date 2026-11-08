@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Lazy, deduplicated, multi-threaded realisation of shader stages (SASS -> SPIR-V -> VkShaderEXT) with a persistent
+// Lazy, deduplicated, multi-threaded realisation of shader stages (SASS -> SPIR-V -> VkShaderEXT, or VkShaderModule for the pipeline backend) with a persistent
 // binary cache. See docs/shader-translation.md "Lazy translation, wait policy, disk cache" and docs/shader-translation.md
 // "Shader stalls".
 //
@@ -10,7 +10,7 @@
 //               queued the moment the blob is first seen; further variants only appear when a draw binds
 //               textures/attributes whose answers differ from the defaults, and are queued Urgent.
 //   ShaderManager worker pool + queues + disk cache. A job realises one variant completely: disk cache hit -> create
-//               the VkShaderEXT from the stored binary; miss -> translate, create from SPIR-V, fetch the binary, store it.
+//               the stage from the stored record (driver binary / SPIR-V); miss -> translate, create from SPIR-V, store the record.
 //               Queues by priority: urgent (a draw waits) > prefetch (blob/variant used by a draw in an earlier session, from
 //               the persistent UsedList) > normal (everything else, bulk warm-up on low-priority background workers).
 
@@ -44,7 +44,7 @@ struct StageVariant {
     std::vector<u8> answers; ///< over StageEntry::Queries(); empty = defaults
     std::atomic<VariantState> state{VariantState::Queued};
     // written by the worker before state becomes Ready/Failed (release), read after (acquire):
-    VkShaderEXT shader{};
+    StageCode code;
     StageInterface iface;
     std::string error;
     bool from_cache{};
@@ -137,7 +137,7 @@ struct ShaderManagerStats {
     double draw_wait_ms{};
     double max_draw_wait_ms{};
     double translate_ms{};   ///< total over workers
-    double create_ms{};      ///< total vkCreateShadersEXT time
+    double create_ms{};      ///< total vkCreateShadersEXT / vkCreateShaderModule time
     u64 queued{};            ///< jobs still waiting
 };
 
@@ -177,7 +177,7 @@ private:
     void WorkerMain(bool background);
     void Realize(const std::shared_ptr<StageEntry>& entry, StageVariant& variant);
     /// Bulk warm-up job of EagerPolicy::Stored: the default variant gets its disk-cache record (translate, create, store) when it has
-    /// none, and the VkShaderEXT is destroyed again at once; nothing is resident until a draw (or the UsedList prefetch) realises it.
+    /// none; nothing is kept resident until a draw (or the UsedList prefetch) realises it.
     void Warm(const std::shared_ptr<StageEntry>& entry);
     bool FromCache(StageEntry& entry, StageVariant& variant);
     void Finish(StageEntry& entry, StageVariant& variant, bool ok);

@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "nvn_vk_atomic_ref.h"
 #include "test_framework.h"
 #include "texture/guest_write_registry.h"
 #include "texture/hash_poll_source.h"
@@ -40,9 +41,9 @@ struct Arena {
     Arena(const Arena&) = delete;
 };
 
-inline void St(u8* p, u64 v) { std::atomic_ref<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
+inline void St(u8* p, u64 v) { ::NvnVk::AtomicRef<u64>(*reinterpret_cast<u64*>(p)).store(v, std::memory_order_relaxed); }
 inline u64 Ld(const u8* p) {
-    return std::atomic_ref<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(std::memory_order_relaxed);
+    return ::NvnVk::AtomicRef<u64>(*const_cast<u64*>(reinterpret_cast<const u64*>(p))).load(std::memory_order_relaxed);
 }
 
 WriteTracker& WT() { return WriteTracker::Instance(); }

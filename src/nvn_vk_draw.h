@@ -21,6 +21,7 @@
 #include "nvn_vk_executor.h"
 #include "nvn_vk_ordered_worker.h"
 #include "nvn_vk_usage.h"
+#include "program/pipeline_cache.h"
 #include "texture/vk_util.h"
 
 namespace NvnVk {
@@ -217,11 +218,15 @@ struct Executor::EmittedState {
     /// feature usage counters the computation bumped (replayed by a skipped draw)
     std::array<Usage::Slot*, 12> usage_slots{};
     u32 usage_n{};
-    std::array<VkShaderEXT, Shaders::kGraphicsStageSlotCount> shaders{};
+    std::array<const Shaders::StageCode*, Shaders::kGraphicsStageSlotCount> shaders{}; ///< stages bound (shader objects) / of `pipeline`
     bool shaders_bound{};
     bool descriptor_buffer_bound{};
     bool compute_bound{};
-    VkShaderEXT compute_shader{};
+    const Shaders::StageCode* compute_shader{};
+    // pipeline backend: the static part of the dynamic state (computed with `dyn`), the key and pipeline bound last
+    Shaders::PipelineStaticState pipe_static{};
+    Shaders::GraphicsPipelineKey pipe_key{};
+    VkPipeline pipeline{};
     // vertex input
     u64 vertex_input_hash{};
     bool vertex_input_valid{};
@@ -245,6 +250,7 @@ struct ResolvedProgram {
     u32 keep_count{};
     void Keep(std::shared_ptr<void> owner) { keep[keep_count++] = std::move(owner); }
     u32 vertex_input_mask{};
+    u32 vertex_input_extra{}; ///< pipeline backend: declared but unloaded vertex inputs (bound to the zero dummy attribute)
     u32 fragment_color_mask{};
     bool has_fragment{};
     bool writes_storage{};
@@ -276,7 +282,7 @@ struct Executor::DrawCache {
     struct Stage {
         bool valid{};
         const void* iface{};
-        VkShaderEXT shader{};
+        const Shaders::StageCode* shader{};
         u32 res_version{};
         const void* texture_pool{};
         const void* sampler_pool{};

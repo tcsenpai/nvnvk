@@ -183,9 +183,9 @@ Nvn::SyncWaitResult Sync::WaitGuest(u64 timeout_ns, u64 sync_address) {
 
 // ---- Event -----------------------------------------------------------------------------------------
 
-std::atomic_ref<u32> Event::Counter() const {
+AtomicRef<u32> Event::Counter() const {
     u8* base = memory_pool->host_ptr + memory_offset;
-    return std::atomic_ref<u32>(*reinterpret_cast<u32*>(base));
+    return AtomicRef<u32>(*reinterpret_cast<u32*>(base));
 }
 
 u32 Event::Value() const {

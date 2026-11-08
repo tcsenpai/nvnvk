@@ -19,6 +19,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "nvn_vk_env.h"
 #include "nvnvk/diag/hitch_log.h"
 
 namespace NvnVk::Hitch {
@@ -296,7 +297,7 @@ Sampler* g_sampler = nullptr;
 
 struct Init {
     Init() {
-        const char* p = std::getenv("NVNVK_HITCH");
+        const char* p = ::NvnVk::GetEnv("NVNVK_HITCH");
         if (!p || !*p) {
             return;
         }
@@ -307,7 +308,7 @@ struct Init {
         std::setvbuf(g_file, nullptr, _IOFBF, 1 << 16);
         g_on = true;
         g_sampler = new Sampler;
-        if (const char* ms = std::getenv("NVNVK_HITCH_MS"); ms && *ms && std::atoi(ms) >= 5) {
+        if (const char* ms = ::NvnVk::GetEnv("NVNVK_HITCH_MS"); ms && *ms && std::atoi(ms) >= 5) {
             g_sampler->tick_ms = static_cast<u32>(std::atoi(ms));
         }
         g_sampler->th = std::thread{[] { g_sampler->Run(); }};

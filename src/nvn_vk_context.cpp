@@ -199,6 +199,9 @@ bool Context::Init(const ContextCreateInfo& info) {
 }
 
 bool Context::CreateInstance() {
+    if (!LoadVulkanLoader(create_info.get_instance_proc_addr)) {
+        return false;
+    }
     u32 version = 0;
     vkEnumerateInstanceVersion(&version);
     if (version < VK_API_VERSION_1_3) {
@@ -254,6 +257,7 @@ bool Context::CreateInstance() {
         NVNVK_LOG_ERROR("vkCreateInstance failed: %s", VkResultName(r));
         return false;
     }
+    LoadVulkanInstance(instance);
     if (validation_active_) {
         auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
             vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
@@ -414,7 +418,7 @@ bool Context::CreateDevice() {
     caps.custom_border_color =
         want_ext(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) && chain.border.customBorderColors &&
         chain.border.customBorderColorWithoutFormat;
-    want_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+    caps.depth_clip_enable = want_ext(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME) && chain.clip.depthClipEnable;
     caps.descriptor_buffer =
         want_ext(VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME) && chain.descriptor_buffer.descriptorBuffer;
     caps.vertex_input_dynamic_state = want_ext(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) &&
@@ -459,6 +463,28 @@ bool Context::CreateDevice() {
             chain.f2.pNext = chain_tail;
             NVNVK_LOG_WARN("presentation telemetry / timing: features not supported (presentTiming %d, presentAtAbsoluteTime %d, presentWait2 %d, presentId2 %d, WSI %d)",
                            pt_feat.presentTiming, pt_feat.presentAtAbsoluteTime, pw2_feat.presentWait2, pid2_feat.presentId2, wsi);
+        }
+    }
+    // Program backend (docs/nvn-layer.md "Pipeline backend"): shader objects when the device has them, VkPipelines otherwise.
+    // NVNVK_PIPELINE_BACKEND=1 forces the pipelines (desktop development of the Android path), =0 keeps shader objects only.
+    // VK_EXT_graphics_pipeline_library is enabled only for the pipeline backend (NVNVK_PIPELINE_GPL=0: monolithic pipelines).
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    {
+        const char* backend = ::NvnVk::GetEnv("NVNVK_PIPELINE_BACKEND");
+        caps.program_pipelines = backend && backend[0] == '1' ? true : backend && backend[0] == '0' ? false : !caps.shader_object;
+        const char* gpl_env = ::NvnVk::GetEnv("NVNVK_PIPELINE_GPL");
+        const bool gpl_wanted = caps.program_pipelines && !(gpl_env && gpl_env[0] == '0');
+        if (gpl_wanted && HasExtension(avail, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+            HasExtension(avail, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            f2.pNext = &gpl_feat;
+            vkGetPhysicalDeviceFeatures2(physical_device, &f2);
+            if (gpl_feat.graphicsPipelineLibrary) {
+                want_ext(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+                caps.graphics_pipeline_library = want_ext(VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+                gpl_feat.pNext = chain.f2.pNext;
+                chain.f2.pNext = &gpl_feat;
+            }
         }
     }
     caps.descriptor_indexing = chain.f12.descriptorIndexing && chain.f12.runtimeDescriptorArray &&
@@ -522,6 +548,7 @@ bool Context::CreateDevice() {
         NVNVK_LOG_ERROR("vkCreateDevice failed: %s", VkResultName(r));
         return false;
     }
+    LoadVulkanDevice(device);
     vkGetDeviceQueue(device, graphics_family, 0, &graphics_queue);
     if (transfer_family != graphics_family) {
         vkGetDeviceQueue(device, transfer_family, 0, &transfer_queue);
@@ -595,11 +622,13 @@ bool Context::CreateDevice() {
         return false;
     }
 
-    NVNVK_LOG_INFO("device ready: %s | ext_host=%d (align %llu) shader_object=%d eds3=%d xfb=%d "
+    NVNVK_LOG_INFO("device ready: %s | ext_host=%d (align %llu) shader_object=%d program=%s%s eds3=%d xfb=%d "
                    "border=%d bindless=%d astc=%d bc=%d | transfer queue %s",
                    caps.device_name.c_str(), caps.external_memory_host,
                    static_cast<unsigned long long>(caps.min_imported_host_pointer_alignment),
-                   caps.shader_object, caps.extended_dynamic_state3, caps.transform_feedback,
+                   caps.shader_object, caps.program_pipelines ? "pipelines" : "shader objects",
+                   caps.program_pipelines ? (caps.graphics_pipeline_library ? " (GPL)" : " (monolithic)") : "",
+                   caps.extended_dynamic_state3, caps.transform_feedback,
                    caps.custom_border_color, caps.descriptor_indexing, caps.astc_ldr, caps.bc,
                    transfer_is_graphics ? "= graphics" : (transfer_family != graphics_family ? "dedicated family" : "2nd queue"));
     return true;

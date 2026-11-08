@@ -155,7 +155,7 @@ Required: `Memory()` and `Log(level, line)` (any thread). Everything else has a 
 
 | Callback | Default | When to override |
 |---|---|---|
-| `GetWindowInfo(WindowInfo&)` | false: headless, nothing is presented | to present: type (`X11`, `Wayland`, `Windows`), display connection, render surface |
+| `GetWindowInfo(WindowInfo&)` | false: headless, nothing is presented | to present: type (`X11`, `Wayland`, `Windows`, `Android`), display connection, render surface (`ANativeWindow*` on Android, `VK_KHR_android_surface`; report `Android` even while the app has no surface, with a null render surface: the instance gets the right extensions, surface creation fails cleanly and is retried at the next present) |
 | `CreateSurface(instance, get_instance_proc_addr, guest_native_window)` | creates the surface from `GetWindowInfo()` | a toolkit that owns surface creation; the library owns (destroys) the returned surface |
 | `GetWindowLayout(WindowLayout&)` | false: the image is stretched over the swapchain | letterboxing inside a larger render area |
 | `DisplayRefreshHz()` | 0: unknown, measured from FIFO back-pressure (less reliable) | when the windowing system knows it; a host that learns it asynchronously calls `NvnVk::SetDisplayRefreshHint(hz)` instead |
@@ -286,9 +286,11 @@ Rules that must hold **[code, inferred where noted]**:
    `NVNVK_VMA_IMPLEMENTATION=OFF`, or the library provides it and the host does not. Two definitions fail at link time; none fails with
    unresolved `vma*` symbols. The library includes `vk_mem_alloc.h` with `VMA_STATIC_VULKAN_FUNCTIONS 0` and `VMA_DYNAMIC_VULKAN_FUNCTIONS 1`
    (`nvn_vk_vma.cpp`); a host that defines the implementation itself needs the same settings **[code]**.
-5. **Dependencies**: C++20, Threads, the Vulkan loader (`libvulkan`) and `Vulkan::Headers`, VulkanMemoryAllocator (target
-   `GPUOpen::VulkanMemoryAllocator`), `fmt::fmt`; each is taken from the parent's target when it exists and found as a system package
-   otherwise (with `NVNVK_FETCH_DEPS=ON` they are fetched). Catch2 3 for the tests; Boost headers for the vendored recompiler.
+5. **Dependencies**: C++20, Threads, `Vulkan::Headers`, VulkanMemoryAllocator (target `GPUOpen::VulkanMemoryAllocator`), `fmt::fmt`; each is
+   taken from the parent's target when it exists and found as a system package otherwise (with `NVNVK_FETCH_DEPS=ON` they are fetched).
+   Catch2 3 for the tests; Boost headers for the vendored recompiler. The Vulkan loader is **not linked**: the library calls Vulkan through
+   its own command table (`src/nvn_vk_dispatch.h`, compiled with `VK_NO_PROTOTYPES`), loaded from `Config::vulkan_get_instance_proc_addr`
+   when the host has its own driver (Android with a custom driver), else from `libvulkan` opened at run time. One driver per process.
 6. **Warnings**: the library is written against plain `-Wall -Wextra`; it adds `-Wno-conversion -Wno-shadow` to its own sources, so a host's
    `-Werror=conversion` does not apply to it.
 7. **No shared build, no forced PIC**: the library is C++ with no ABI promise; build it static and with the same compiler and standard

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Source list of the nvnvk library (everything under src/ except the std-only diagnostics in src/diag, which form the separate
-# target `nvnvk_diag`, and the optional VulkanMemoryAllocator implementation unit). NVNVK_SRC_DIR must point at this directory.
+# Source list of the nvnvk library (everything under src/ except the std-only diagnostics in src/diag and the environment accessor
+# nvn_vk_env.cpp, which form the separate target `nvnvk_diag`, and the optional VulkanMemoryAllocator implementation unit). NVNVK_SRC_DIR
+# must point at this directory.
 # Defines NVNVK_SOURCES and, for the test libraries, NVNVK_TEXTURE_SOURCES.
 #
 # Include directories: <nvnvk>/src (private) and <nvnvk>/include (public); the Vulkan headers and VulkanMemoryAllocator
@@ -10,8 +11,8 @@
 # program does not contain the implementation itself (it must exist exactly once per process).
 set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/nvnvk.cpp
-    ${NVNVK_SRC_DIR}/nvn_vk_env.cpp
     ${NVNVK_SRC_DIR}/nvn_vk_async_writer.cpp
+    ${NVNVK_SRC_DIR}/nvn_vk_dispatch.cpp
     ${NVNVK_SRC_DIR}/window_surface.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_dispatch.cpp
     ${NVNVK_SRC_DIR}/catalog/nvn_timeline.cpp
@@ -60,6 +61,7 @@ set(NVNVK_SOURCES
     ${NVNVK_SRC_DIR}/program/descriptors.cpp
     ${NVNVK_SRC_DIR}/program/pool_resources.cpp
     ${NVNVK_SRC_DIR}/program/program_backend.cpp
+    ${NVNVK_SRC_DIR}/program/pipeline_cache.cpp
 )
 set(NVNVK_VMA_SOURCE ${NVNVK_SRC_DIR}/nvn_vk_vma.cpp)
 

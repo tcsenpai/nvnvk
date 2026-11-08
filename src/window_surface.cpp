@@ -4,6 +4,8 @@
 // The platform macros must be defined before the first Vulkan header of this translation unit.
 #ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
+#elif defined(__ANDROID__)
+#define VK_USE_PLATFORM_ANDROID_KHR
 #else
 #define VK_USE_PLATFORM_XLIB_KHR
 #define VK_USE_PLATFORM_WAYLAND_KHR
@@ -29,8 +31,23 @@ VkSurfaceKHR CreateSurfaceHandle(VkInstance instance, PFN_vkGetInstanceProcAddr 
             throw std::runtime_error{"Failed to initialize Win32 surface"};
         }
     }
-#elif defined(__APPLE__) || defined(__ANDROID__) || defined(__HAIKU__)
-#error "nvnvk supports Linux (X11/Wayland) and Windows windows only"
+#elif defined(__ANDROID__)
+    if (window_info.type == WindowInfo::Type::Android) {
+        if (!window_info.render_surface) {
+            throw std::runtime_error{"no ANativeWindow (the app has no surface, e.g. it is in the background)"};
+        }
+        // The ANativeWindow belongs to the host (Eden's Android frontend: the Surface of its SurfaceView). Vulkan holds its own
+        // reference to it for the lifetime of the VkSurfaceKHR (VK_KHR_android_surface).
+        const VkAndroidSurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, nullptr, 0,
+                                               static_cast<ANativeWindow*>(window_info.render_surface)};
+        const auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+            get_instance_proc_addr(instance, "vkCreateAndroidSurfaceKHR"));
+        if (!create || create(instance, &ci, nullptr, &surface) != VK_SUCCESS) {
+            throw std::runtime_error{"Failed to initialize Android surface"};
+        }
+    }
+#elif defined(__APPLE__) || defined(__HAIKU__)
+#error "nvnvk supports Linux (X11/Wayland), Android and Windows windows only"
 #else
     if (window_info.type == WindowInfo::Type::X11) {
         const VkXlibSurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0,
@@ -72,6 +89,8 @@ std::vector<const char*> WsiInstanceExtensions(WindowInfo::Type type) {
         return {"VK_KHR_surface", "VK_KHR_wayland_surface"};
     case T::Windows:
         return {"VK_KHR_surface", "VK_KHR_win32_surface"};
+    case T::Android:
+        return {"VK_KHR_surface", "VK_KHR_android_surface"};
     case T::Headless:
         break;
     }
