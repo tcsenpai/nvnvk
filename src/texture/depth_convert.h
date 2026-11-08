@@ -18,7 +18,10 @@
 // (Vulkan leaves ties of unorm conversions implementation defined; the reverse direction uses ties-to-even.)
 //
 // Record() does not insert barriers. src and dst_depth may be the same address (in-place, one word per texel), partial
-// overlaps are not allowed. Requires shaderInt64 and storageBuffer8BitAccess (the Context enables everything it finds).
+// overlaps are not allowed. Two kernels with identical results: depth_convert.comp (shaderInt64 + storageBuffer8BitAccess
+// + shaderInt8) and depth_convert_u32.comp (32-bit integers only, stencil bytes via word atomics; texel_count < 2^31),
+// used when the device lacks one of those (Adreno: the Qualcomm driver has no shaderInt64, Turnip no 8-bit storage) or
+// when NVNVK_DEPTH_CONVERT_U32=1.
 
 #pragma once
 
@@ -62,8 +65,7 @@ public:
         u64 texel_count{};
     };
 
-    /// nullptr (after logging) when the kernel cannot be created or the device lacks shaderInt64 /
-    /// storageBuffer8BitAccess.
+    /// nullptr (after logging) when the kernel cannot be created.
     static std::unique_ptr<DepthConvert> Create(Context& ctx);
     ~DepthConvert();
 
@@ -75,6 +77,7 @@ private:
 
     Context& ctx_;
     std::unique_ptr<ComputeKernel> kernel_;
+    bool u32_ = false; ///< the 32-bit kernel (depth_convert_u32.comp) is in use
 };
 
 } // namespace NvnVk::Tex

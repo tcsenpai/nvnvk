@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: Copyright 2026 nvnvk contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The depth_convert.comp conversions for devices without shaderInt64 / 8-bit storage access (Adreno: the Qualcomm
+// driver has no shaderInt64, Turnip has no storageBuffer8BitAccess). Same modes, same results bit for bit:
+//   - addresses are uvec2 device addresses (GL_EXT_buffer_reference_uvec2), 64-bit sums done in 32-bit halves;
+//   - the integer arithmetic of the exact float conversions is done on uvec2 (hi, lo) pairs;
+//   - stencil bytes are read as the aligned 32-bit word that holds them and written with atomicAnd/atomicOr on that
+//     word, so neighbouring texels (other invocations) and bytes outside the range are preserved.
+// One invocation converts one texel. texel_count must be < 2^31 (checked on the host).
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+layout(local_size_x = 256) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer WordBuf { uint d[]; };
+
+layout(push_constant) uniform PC {
+    uvec2 src;
+    uvec2 src_stencil;
+    uvec2 dst_depth;
+    uvec2 dst_stencil;
+    uint count;
+    uint mode;
+    uint layout_s8_hi; // 0: word = Z24 << 8 | S8 (Tegra 0x14, NVN DEPTH24_STENCIL8), 1: word = S8 << 24 | Z24 (0x16)
+    uint pad;
+} pc;
+
+const uint MODE_SPLIT_TO_DEPTH24 = 0u;
+const uint MODE_SPLIT_TO_D32F = 1u;
+const uint MODE_DEPTH24_TO_D32F = 2u;
+const uint MODE_PACK_FROM_DEPTH24 = 3u;
+const uint MODE_PACK_FROM_D32F = 4u;
+const uint MODE_D32F_TO_DEPTH24 = 5u;
+
+// ---- 64-bit unsigned values as uvec2(lo, hi) ----
+
+uvec2 Add64(uvec2 a, uvec2 b) {
+    uint carry;
+    const uint lo = uaddCarry(a.x, b.x, carry);
+    return uvec2(lo, a.y + b.y + carry);
+}
+uvec2 Sub64(uvec2 a, uvec2 b) {
+    uint borrow;
+    const uint lo = usubBorrow(a.x, b.x, borrow);
+    return uvec2(lo, a.y - b.y - borrow);
+}
+bool Ge64(uvec2 a, uvec2 b) {
+    return a.y > b.y || (a.y == b.y && a.x >= b.x);
+}
+uvec2 Shr64(uvec2 a, uint s) { // 0 <= s < 64
+    if (s == 0u) {
+        return a;
+    }
+    if (s >= 32u) {
+        return uvec2(a.y >> (s - 32u), 0u);
+    }
+    return uvec2((a.x >> s) | (a.y << (32u - s)), a.y >> s);
+}
+uvec2 Shl64(uvec2 a, uint s) { // 0 <= s < 64
+    if (s == 0u) {
+        return a;
+    }
+    if (s >= 32u) {
+        return uvec2(0u, a.x << (s - 32u));
+    }
+    return uvec2(a.x << s, (a.y << s) | (a.x >> (32u - s)));
+}
+uvec2 LowBits64(uvec2 a, uint s) { // a & ((1 << s) - 1), 0 < s < 64
+    if (s >= 32u) {
+        return uvec2(a.x, s == 32u ? 0u : (a.y & ((1u << (s - 32u)) - 1u)));
+    }
+    return uvec2(a.x & ((1u << s) - 1u), 0u);
+}
+uvec2 Bit64(uint s) { // 1 << s, 0 <= s < 64
+    return s >= 32u ? uvec2(0u, 1u << (s - 32u)) : uvec2(1u << s, 0u);
+}
+
+// q = floor(x / 16777215), r = x mod 16777215. 2^24 = D + 1, so x = t * 2^24 + l = t * D + (t + l): fold the high part
+// down until x < 2^24 (three rounds at most for 64-bit x), then one final correction.
+void DivD(uvec2 x, out uvec2 q, out uint r) {
+    q = uvec2(0u);
+    for (int k = 0; k < 4 && (x.y != 0u || x.x >= 0x1000000u); ++k) {
+        const uvec2 t = Shr64(x, 24u);
+        q = Add64(q, t);
+        x = Add64(t, uvec2(x.x & 0xFFFFFFu, 0u));
+    }
+    if (x.y != 0u || x.x >= 0xFFFFFFu) {
+        q = Add64(q, uvec2(1u, 0u));
+        x = Sub64(x, uvec2(0xFFFFFFu, 0u));
+    }
+    r = x.x;
+}
+
+// RN-even(d / 16777215) as float32 bits, exact (no float division involved). Same algorithm as depth_convert.comp.
+uint D24ToF32Bits(uint d) {
+    if (d == 0u) {
+        return 0u;
+    }
+    const int msb = findMSB(d);
+    const uint s = uint(23 - msb);
+    const uint n = d << s;                          // [2^23, 2^24): n / D in [0.5, 1]
+    uvec2 q;
+    uint r;
+    DivD(Shl64(uvec2(n, 0u), 40u), q, r);           // q in [2^39, 2^40]
+    const uint len = q.y >= 0x100u ? 41u : 40u;     // q >= 2^40
+    const uint shift = len - 24u;                   // 16 or 17: rem and half_ulp fit in the low word
+    uint mant = Shr64(q, shift).x;
+    const uint rem = q.x & ((1u << shift) - 1u);
+    const uint half_ulp = 1u << (shift - 1u);
+    if (rem > half_ulp || (rem == half_ulp && (r != 0u || (mant & 1u) != 0u))) {
+        mant += 1u;
+    }
+    int e = int(len) - 41 - int(s);                 // unbiased exponent of 1.m
+    if (mant == (1u << 24)) {
+        mant >>= 1;
+        e += 1;
+    }
+    return (uint(e + 127) << 23) | (mant & 0x7FFFFFu);
+}
+
+// RNE(f * 16777215) clamped to [0, 2^24 - 1]; negative, -0, denormals and NaN give 0.
+uint F32BitsToD24(uint bits) {
+    if ((bits >> 31) != 0u) {
+        return 0u;
+    }
+    const uint e = (bits >> 23) & 0xFFu;
+    const uint m = bits & 0x7FFFFFu;
+    if (e == 0u || (e == 255u && m != 0u)) {
+        return 0u;
+    }
+    if (e >= 127u) {
+        return 0xFFFFFFu;                           // f >= 1 (and +inf)
+    }
+    uvec2 x;
+    umulExtended(m | 0x800000u, 0xFFFFFFu, x.y, x.x); // < 2^48, f * D = x * 2^-(150 - e)
+    const uint sh = 150u - e;                       // [24, 149]
+    if (sh >= 49u) {
+        return 0u;                                  // < 0.25
+    }
+    uint q = Shr64(x, sh).x;
+    const uvec2 rem = LowBits64(x, sh);
+    const uvec2 half_ulp = Bit64(sh - 1u);
+    const bool above = Ge64(rem, half_ulp) && rem != half_ulp;
+    if (above || (rem == half_ulp && (q & 1u) != 0u)) {
+        q += 1u;
+    }
+    return q;
+}
+
+// ---- memory ----
+
+uvec2 At(uvec2 base, uint index, uint scale) {
+    uvec2 off;
+    umulExtended(index, scale, off.y, off.x);
+    return Add64(base, off);
+}
+uint LoadWord(uvec2 base, uint i) {
+    return WordBuf(At(base, i, 4u)).d[0];
+}
+void StoreWord(uvec2 base, uint i, uint v) {
+    WordBuf(At(base, i, 4u)).d[0] = v;
+}
+uint LoadByte(uvec2 base, uint i) {
+    const uvec2 a = At(base, i, 1u);
+    const uint w = WordBuf(uvec2(a.x & ~3u, a.y)).d[0];
+    return (w >> ((a.x & 3u) * 8u)) & 0xFFu;
+}
+void StoreByte(uvec2 base, uint i, uint v) {
+    const uvec2 a = At(base, i, 1u);
+    WordBuf w = WordBuf(uvec2(a.x & ~3u, a.y));
+    const uint shift = (a.x & 3u) * 8u;
+    atomicAnd(w.d[0], ~(0xFFu << shift));
+    atomicOr(w.d[0], (v & 0xFFu) << shift);
+}
+
+bool NonZero(uvec2 a) {
+    return a.x != 0u || a.y != 0u;
+}
+
+void main() {
+    const uint i = (gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x) * 256u + gl_LocalInvocationID.x;
+    if (i >= pc.count) {
+        return;
+    }
+    uint z = 0u;
+    uint s = 0u;
+    if (pc.mode == MODE_SPLIT_TO_DEPTH24 || pc.mode == MODE_SPLIT_TO_D32F) {
+        const uint w = LoadWord(pc.src, i);
+        z = pc.layout_s8_hi != 0u ? (w & 0xFFFFFFu) : (w >> 8);
+        s = pc.layout_s8_hi != 0u ? (w >> 24) : (w & 0xFFu);
+        StoreWord(pc.dst_depth, i, pc.mode == MODE_SPLIT_TO_D32F ? D24ToF32Bits(z) : z);
+        if (NonZero(pc.dst_stencil)) {
+            StoreByte(pc.dst_stencil, i, s);
+        }
+    } else if (pc.mode == MODE_DEPTH24_TO_D32F) {
+        StoreWord(pc.dst_depth, i, D24ToF32Bits(LoadWord(pc.src, i) & 0xFFFFFFu));
+    } else if (pc.mode == MODE_D32F_TO_DEPTH24) {
+        StoreWord(pc.dst_depth, i, F32BitsToD24(LoadWord(pc.src, i)));
+    } else {
+        const uint w = LoadWord(pc.src, i);
+        z = pc.mode == MODE_PACK_FROM_D32F ? F32BitsToD24(w) : (w & 0xFFFFFFu);
+        s = NonZero(pc.src_stencil) ? LoadByte(pc.src_stencil, i) : 0u;
+        StoreWord(pc.dst_depth, i, pc.layout_s8_hi != 0u ? ((s << 24) | z) : ((z << 8) | s));
+    }
+}
