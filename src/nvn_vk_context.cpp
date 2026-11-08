@@ -410,6 +410,23 @@ bool Context::CreateDevice() {
         return false;
     };
     caps.external_memory_host = want_ext(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+#ifdef __ANDROID__
+    // Without VK_EXT_external_memory_host (Adreno: Qualcomm's driver and Turnip) memory pools inside the host's AHardwareBuffer
+    // blocks are imported through them instead of mirrored (MemoryPool::InitPlatformImport). NVNVK_POOL_AHB=0: mirrored.
+    {
+        const char* pool_ahb = ::NvnVk::GetEnv("NVNVK_POOL_AHB");
+        if (!caps.external_memory_host && !(pool_ahb && pool_ahb[0] == '0') &&
+            HasExtension(avail, "VK_ANDROID_external_memory_android_hardware_buffer") &&
+            HasExtension(avail, "VK_EXT_queue_family_foreign")) {
+            want_ext("VK_EXT_queue_family_foreign");
+            caps.android_hardware_buffer = want_ext("VK_ANDROID_external_memory_android_hardware_buffer");
+        }
+        NVNVK_LOG_INFO("AHardwareBuffer pool import: %s", caps.android_hardware_buffer ? "enabled"
+                                                          : caps.external_memory_host ? "not needed (host pointer import)"
+                                                          : pool_ahb && pool_ahb[0] == '0' ? "off (NVNVK_POOL_AHB=0)"
+                                                                                            : "the device lacks the extension");
+    }
+#endif
     caps.shader_object = want_ext(VK_EXT_SHADER_OBJECT_EXTENSION_NAME) && chain.shader_object.shaderObject;
     caps.extended_dynamic_state2 = want_ext(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
     caps.extended_dynamic_state3 = want_ext(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);

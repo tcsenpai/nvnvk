@@ -85,6 +85,31 @@ u64 FastNowNs() {
     }
     return base_ns + static_cast<u64>(static_cast<double>(tsc - base_tsc) * ns_per_tick);
 }
+#elif defined(__aarch64__)
+/// The same on arm64 with the generic timer: CNTVCT_EL0 is readable from user space (Linux, Android) and runs at the architectural
+/// frequency CNTFRQ_EL0 (19.2 MHz on Snapdragon), so a read costs a few ns instead of the ~140 ns of steady_clock's vDSO fallback on
+/// the AYN Thor (measured: docs/android/perf-p3.md in za-nvn). Resolution 52 ns at 19.2 MHz, enough for the ring's ages.
+u64 FastNowNs() {
+    static const double ns_per_tick = [] {
+        u64 freq = 0;
+        asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+        return freq ? 1e9 / static_cast<double>(freq) : 0.0;
+    }();
+    static const bool fast = RecFastPath() && ns_per_tick > 0.0;
+    if (!fast) {
+        return NowNs();
+    }
+    u64 cnt = 0;
+    asm volatile("isb; mrs %0, cntvct_el0" : "=r"(cnt));
+    thread_local u64 base_cnt = 0;
+    thread_local u64 base_ns = 0;
+    if (base_ns == 0 || cnt - base_cnt > static_cast<u64>(0.25e9 / ns_per_tick)) {
+        base_ns = NowNs();
+        base_cnt = cnt;
+        return base_ns;
+    }
+    return base_ns + static_cast<u64>(static_cast<double>(cnt - base_cnt) * ns_per_tick);
+}
 #else
 u64 FastNowNs() {
     return NowNs();

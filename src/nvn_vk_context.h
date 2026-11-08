@@ -104,6 +104,8 @@ struct DeviceCaps {
     bool conditional_rendering{};            ///< VK_EXT_conditional_rendering (SetRenderEnableConditional)
     bool robust_buffer_access2{};            ///< VK_EXT_robustness2 robustBufferAccess2 enabled (NVNVK_ROBUSTNESS2=1)
     bool external_memory_host{};
+    bool android_hardware_buffer{};          ///< Android: VK_ANDROID_external_memory_android_hardware_buffer + VK_EXT_queue_family_foreign
+                                             ///< enabled (pools inside the host's AHardwareBuffer blocks are imported; NVNVK_POOL_AHB=0: off)
     bool custom_border_color{};
     bool descriptor_indexing{};
     bool swapchain_maintenance1{};
@@ -164,6 +166,8 @@ public:
     HostPoolStrategy host_pool_strategy{};
     std::shared_ptr<void> format_cache; ///< owned by nvn_vk_formats.cpp
     std::shared_ptr<void> draw_device;  ///< owned by nvn_vk_draw.cpp (DrawDevice)
+    std::shared_ptr<void> platform_imports; ///< owned by nvn_vk_memory_pool.cpp (imported platform buffers, created at first use)
+    std::mutex platform_imports_mutex;
 
     // ---- timeline ---------------------------------------------------------------------------------
     /// Serializes everything that touches the graphics queue or the tracked image layouts

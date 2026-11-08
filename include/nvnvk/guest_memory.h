@@ -51,6 +51,29 @@ public:
         runs.clear();
     }
 
+    /// A platform buffer that holds the memory of a guest range at one offset: the GPU imports it where it cannot import host
+    /// pointers (Android: an AHardwareBuffer, VK_ANDROID_external_memory_android_hardware_buffer, on drivers without
+    /// VK_EXT_external_memory_host). It is the same memory the range's host pointers map (CPU and GPU share it; nothing is
+    /// copied), and it stays valid for as long as the guest range stays mapped.
+    struct PlatformBuffer {
+        void* android_hardware_buffer = nullptr; ///< AHardwareBuffer*
+        u64 offset = 0;                          ///< byte offset of the range's first byte in the buffer
+        u64 size = 0;                            ///< bytes of the whole buffer
+    };
+    enum class PlatformBufferResult {
+        Unavailable, ///< the host has no platform buffers (desktop): nothing to log
+        Found,       ///< `out` describes the buffer
+        Split,       ///< the host has platform buffers, but the range is not inside one of them (physically discontiguous or
+                     ///< crossing a buffer boundary)
+    };
+    /// The platform buffer of guest [addr, addr+len). Default: Unavailable.
+    virtual PlatformBufferResult FindPlatformBuffer(u64 addr, std::size_t len, PlatformBuffer& out) {
+        (void)addr;
+        (void)len;
+        out = {};
+        return PlatformBufferResult::Unavailable;
+    }
+
     /// One line for the run report ("guest memory: <this>"): how ranges were resolved, counters. Default: nothing.
     [[nodiscard]] virtual std::string Describe() { return {}; }
 

@@ -44,7 +44,8 @@ public:
     enum class Kind {
         GuestOnly,   ///< GPU never touches it (GPU_NO_ACCESS / SHADER_CODE): guest memory + a synthetic address range
         DeviceLocal, ///< CPU_NO_ACCESS: VRAM buffer, no CPU mapping
-        Imported,    ///< guest memory imported with VK_EXT_external_memory_host (zero copy, coherent)
+        Imported,    ///< guest memory shared with the GPU, zero copy and coherent: imported with VK_EXT_external_memory_host, or
+                     ///< bound inside the host's platform buffer (Android AHardwareBuffer, GuestMemory::FindPlatformBuffer)
         Mirrored,    ///< device-local buffer + staging; guest memory is re-uploaded per use (fallback)
     };
 
@@ -86,9 +87,11 @@ private:
     explicit MemoryPool(Context& c) : ctx(c) {}
     bool Init(u64 storage, u64 pool_size, u32 pool_flags);
     bool InitImported();
+    /// Imported through the host's platform buffer (GuestMemory::FindPlatformBuffer) when the device cannot import host pointers.
+    bool InitPlatformImport();
     bool InitDeviceBuffer(bool host_staging);
 
-    VkDeviceMemory memory_{};
+    VkDeviceMemory memory_{}; ///< own import (host pointer); null for platform-buffer pools (the context owns that import)
     void* allocation_{};     ///< VmaAllocation for DeviceLocal / Mirrored
     void* mapped_{};         ///< Imported non-coherent memory: persistent mapping used by Flush/Invalidate
     bool coherent_{true};

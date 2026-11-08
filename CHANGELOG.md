@@ -30,6 +30,13 @@ is pre-1.0 and **does not follow semantic versioning**: the C++ API (`NvnVk::kAp
   interrupted pc on arm64. Background writers lower only their CPU priority on Android (no raw `ioprio_set`).
 - **Android window:** `WindowInfo::Type::Android` (`render_surface` = `ANativeWindow*`), surfaces through `VK_KHR_android_surface`. A null
   window fails surface creation cleanly (the app is in the background) and is retried at the next present.
+- **Memory pools imported through AHardwareBuffers** where the device has no `VK_EXT_external_memory_host` (Android, Adreno). New
+  optional `GuestMemory::FindPlatformBuffer`: a host whose guest memory is made of AHardwareBuffers reports the buffer and offset of a
+  guest range; the layer imports each buffer once (`VK_ANDROID_external_memory_android_hardware_buffer` + `VK_EXT_queue_family_foreign`,
+  enabled on Android only) and binds each pool's `VkBuffer` inside it, so such pools are `Imported` (zero copy, coherent: texture
+  backing, index/vertex/indirect buffers work) instead of mirrored. Pools that are not inside one buffer stay mirrored (warning).
+  `NVNVK_POOL_AHB=0` turns it off ([docs/nvn-layer.md](docs/nvn-layer.md#96-memory-pools), [docs/hosting.md](docs/hosting.md) §3.3).
+  Desktop behaviour is unchanged (the default `FindPlatformBuffer` answers "unavailable").
 - Tests: `NVN_TEST_DATA_DIR` and `NVN_VK_SRC_DIR` can be overridden by environment variables of the same names (binaries run on a
   device). Without `VK_EXT_external_memory_host` the GPU test pools (`tt::HostMem`) are host-visible coherent buffers, and the two import
   probes of the write tracker are skipped.

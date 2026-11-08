@@ -91,7 +91,7 @@ SPIR-V for the module's own compute kernels is embedded as `shaders/spirv/*.spv.
 
 | NVN pool kind | Host representation | CPU texel writes | Texture content |
 |---|---|---|---|
-| CPU+GPU (the default) | **Imported**: the guest's memory is imported into a `VkBuffer` with `VK_EXT_external_memory_host` (zero copy, buffer device address) | Guest memory *is* the buffer | Tracked and converted (this page). |
+| CPU+GPU (the default) | **Imported**: the guest's memory is imported into a `VkBuffer` with `VK_EXT_external_memory_host` (zero copy, buffer device address); on Android without that extension, a `VkBuffer` bound inside the host's AHardwareBuffer block that holds the pool ([nvn-layer.md](nvn-layer.md#96-memory-pools)) | Guest memory *is* the buffer | Tracked and converted (this page). |
 | `CPU_NO_ACCESS` | `DeviceLocal` buffer | none | GPU-only (render targets). |
 | `GPU_NO_ACCESS` / shader code | `GuestOnly`, no buffer | n/a | n/a |
 | Import impossible | `Mirrored` | re-uploaded per use | **Not supported** for textures: logged, content not maintained. |

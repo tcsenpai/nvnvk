@@ -147,7 +147,16 @@ pools are imported into Vulkan** (`VK_EXT_external_memory_host`), zero copy. Con
   arena (guest address `v` at `arena + v`, contiguous by construction), which is also the mapping the write tracker protects;
 - optional overrides: `GetWatchWords` (a page-granular write-barrier word of the host's page table; default unsupported), `BackingRuns`
   (runs of the physical backing, so that two guest ranges that alias the same memory are detected; default unknown, which disables alias
-  detection) and `Describe` (one line for the run report).
+  detection), `FindPlatformBuffer` (below) and `Describe` (one line for the run report).
+
+**Platform buffers (Android).** Where the device cannot import host pointers (Adreno: no `VK_EXT_external_memory_host`), the host can
+make its guest memory out of AHardwareBuffers and answer `FindPlatformBuffer(addr, len, out)`: `Found` with the `AHardwareBuffer*`, the
+range's byte offset in it and the buffer's size when the whole range lies in one buffer at consecutive offsets; `Split` when it has such
+buffers but the range is not inside one (the pool is then mirrored, with a warning); `Unavailable` (the default) when it has none. The
+buffer must be the very memory the range's `HostPtr` maps, for as long as the range stays mapped. The layer imports each buffer once and
+binds pools inside it at their offsets ([nvn-layer.md](nvn-layer.md#96-memory-pools)). nvn-native does this on Android: its backing
+memory is a run of 1 GiB BLOB AHardwareBuffers whose dma-bufs it maps wherever it mapped its memfd (`src/common/host_memory.cpp`,
+switches `EDEN_NVN_AHB`, `EDEN_NVN_AHB_BLOCK_MIB`).
 
 ### 3.4 The window and the other `Host` callbacks
 
